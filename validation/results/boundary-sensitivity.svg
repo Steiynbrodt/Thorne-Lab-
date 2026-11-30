@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="445" viewBox="0 0 780 445">
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="sans-serif" font-size="12" fill="#172533">
+<text x="390.0" y="25" text-anchor="middle" font-size="17">Einstein–scalar boundary placement sensitivity</text>
+<path d="M 105.00 50 V 325 M 105 325.00 H 725" stroke="#dce4ec"/>
+<text x="105.00" y="345" text-anchor="middle">0</text>
+<text x="95" y="329.00" text-anchor="end">-0.5</text>
+<path d="M 229.00 50 V 325 M 105 270.00 H 725" stroke="#dce4ec"/>
+<text x="229.00" y="345" text-anchor="middle">0.16</text>
+<text x="95" y="274.00" text-anchor="end">-0.3</text>
+<path d="M 353.00 50 V 325 M 105 215.00 H 725" stroke="#dce4ec"/>
+<text x="353.00" y="345" text-anchor="middle">0.32</text>
+<text x="95" y="219.00" text-anchor="end">-0.1</text>
+<path d="M 477.00 50 V 325 M 105 160.00 H 725" stroke="#dce4ec"/>
+<text x="477.00" y="345" text-anchor="middle">0.48</text>
+<text x="95" y="164.00" text-anchor="end">0.1</text>
+<path d="M 601.00 50 V 325 M 105 105.00 H 725" stroke="#dce4ec"/>
+<text x="601.00" y="345" text-anchor="middle">0.64</text>
+<text x="95" y="109.00" text-anchor="end">0.3</text>
+<path d="M 725.00 50 V 325 M 105 50.00 H 725" stroke="#dce4ec"/>
+<text x="725.00" y="345" text-anchor="middle">0.8</text>
+<text x="95" y="54.00" text-anchor="end">0.5</text>
+<path d="M 105 50 V 325 H 725" fill="none" stroke="#172533"/>
+<text x="415.0" y="372" text-anchor="middle">Conformal time [r₀/c]</text>
+<text transform="translate(24 187.5) rotate(-90)" text-anchor="middle">Interior radius difference [r₀]</text>
+<polyline points="105.00,187.50 114.69,187.50 124.38,187.50 134.06,187.50 143.75,187.50 153.44,187.50 163.12,187.50 172.81,187.50 182.50,187.50 192.19,187.50 201.88,187.50 211.56,187.50 221.25,187.50 230.94,187.50 240.62,187.50 250.31,187.50 260.00,187.50 269.69,187.50 279.38,187.50 289.06,187.50 298.75,187.50 308.44,187.50 318.12,187.50 327.81,187.50 337.50,187.50 347.19,187.50 356.88,187.50 366.56,187.50 376.25,187.50 385.94,187.50 395.62,187.50 405.31,187.50 415.00,187.50 424.69,187.50 434.38,187.50 444.06,187.50 453.75,187.50 463.44,187.50 473.12,187.50 482.81,187.50 492.50,187.50 502.19,187.50 511.88,187.50 521.56,187.50 531.25,187.50 540.94,187.50 550.62,187.50 560.31,187.50 570.00,187.50 579.69,187.50 589.38,187.50 599.06,187.50 608.75,187.50 618.44,187.50 628.12,187.50 637.81,187.50 647.50,187.50 657.19,187.50 666.88,187.50 676.56,187.50 686.25,187.50 695.94,187.50 705.62,187.50 715.31,187.50 725.00,187.50" fill="none" stroke="#006699" stroke-width="1.7"/>
+<circle cx="105.00" cy="187.50" r="2" fill="#006699"/>
+<circle cx="124.38" cy="187.50" r="2" fill="#006699"/>
+<circle cx="143.75" cy="187.50" r="2" fill="#006699"/>
+<circle cx="163.12" cy="187.50" r="2" fill="#006699"/>
+<circle cx="182.50" cy="187.50" r="2" fill="#006699"/>
+<circle cx="201.88" cy="187.50" r="2" fill="#006699"/>
+<circle cx="221.25" cy="187.50" r="2" fill="#006699"/>
+<circle cx="240.62" cy="187.50" r="2" fill="#006699"/>
+<circle cx="260.00" cy="187.50" r="2" fill="#006699"/>
+<circle cx="279.38" cy="187.50" r="2" fill="#006699"/>
+<circle cx="298.75" cy="187.50" r="2" fill="#006699"/>
+<circle cx="318.12" cy="187.50" r="2" fill="#006699"/>
+<circle cx="337.50" cy="187.50" r="2" fill="#006699"/>
+<circle cx="356.88" cy="187.50" r="2" fill="#006699"/>
+<circle cx="376.25" cy="187.50" r="2" fill="#006699"/>
+<circle cx="395.62" cy="187.50" r="2" fill="#006699"/>
+<circle cx="415.00" cy="187.50" r="2" fill="#006699"/>
+<circle cx="434.38" cy="187.50" r="2" fill="#006699"/>
+<circle cx="453.75" cy="187.50" r="2" fill="#006699"/>
+<circle cx="473.12" cy="187.50" r="2" fill="#006699"/>
+<circle cx="492.50" cy="187.50" r="2" fill="#006699"/>
+<circle cx="511.88" cy="187.50" r="2" fill="#006699"/>
+<circle cx="531.25" cy="187.50" r="2" fill="#006699"/>
+<circle cx="550.62" cy="187.50" r="2" fill="#006699"/>
+<circle cx="570.00" cy="187.50" r="2" fill="#006699"/>
+<circle cx="589.38" cy="187.50" r="2" fill="#006699"/>
+<circle cx="608.75" cy="187.50" r="2" fill="#006699"/>
+<circle cx="628.12" cy="187.50" r="2" fill="#006699"/>
+<circle cx="647.50" cy="187.50" r="2" fill="#006699"/>
+<circle cx="666.88" cy="187.50" r="2" fill="#006699"/>
+<circle cx="686.25" cy="187.50" r="2" fill="#006699"/>
+<circle cx="705.62" cy="187.50" r="2" fill="#006699"/>
+<circle cx="725.00" cy="187.50" r="2" fill="#006699"/>
+<text x="105" y="396" fill="#006699">Matched-dx radius L∞</text>
+</g></svg>

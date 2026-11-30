@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="445" viewBox="0 0 780 445">
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="sans-serif" font-size="12" fill="#172533">
+<text x="390.0" y="25" text-anchor="middle" font-size="17">Homogeneous expansion vs independent Friedmann solution</text>
+<path d="M 105.00 50 V 325 M 105 325.00 H 725" stroke="#dce4ec"/>
+<text x="105.00" y="345" text-anchor="middle">0</text>
+<text x="95" y="329.00" text-anchor="end">1</text>
+<path d="M 229.00 50 V 325 M 105 270.00 H 725" stroke="#dce4ec"/>
+<text x="229.00" y="345" text-anchor="middle">20</text>
+<text x="95" y="274.00" text-anchor="end">1.17</text>
+<path d="M 353.00 50 V 325 M 105 215.00 H 725" stroke="#dce4ec"/>
+<text x="353.00" y="345" text-anchor="middle">40</text>
+<text x="95" y="219.00" text-anchor="end">1.34</text>
+<path d="M 477.00 50 V 325 M 105 160.00 H 725" stroke="#dce4ec"/>
+<text x="477.00" y="345" text-anchor="middle">60</text>
+<text x="95" y="164.00" text-anchor="end">1.51</text>
+<path d="M 601.00 50 V 325 M 105 105.00 H 725" stroke="#dce4ec"/>
+<text x="601.00" y="345" text-anchor="middle">80</text>
+<text x="95" y="109.00" text-anchor="end">1.67</text>
+<path d="M 725.00 50 V 325 M 105 50.00 H 725" stroke="#dce4ec"/>
+<text x="725.00" y="345" text-anchor="middle">100</text>
+<text x="95" y="54.00" text-anchor="end">1.84</text>
+<path d="M 105 50 V 325 H 725" fill="none" stroke="#172533"/>
+<text x="415.0" y="372" text-anchor="middle">Cosmic time [s]</text>
+<text transform="translate(24 187.5) rotate(-90)" text-anchor="middle">Scale factor [1]</text>
+<polyline points="105.00,325.00 182.50,285.36 260.00,247.75 337.50,211.83 415.00,177.31 492.50,144.01 570.00,111.77 647.50,80.47 725.00,50.00" fill="none" stroke="#006699" stroke-width="1.7"/>
+<circle cx="105.00" cy="325.00" r="2" fill="#006699"/>
+<circle cx="182.50" cy="285.36" r="2" fill="#006699"/>
+<circle cx="260.00" cy="247.75" r="2" fill="#006699"/>
+<circle cx="337.50" cy="211.83" r="2" fill="#006699"/>
+<circle cx="415.00" cy="177.31" r="2" fill="#006699"/>
+<circle cx="492.50" cy="144.01" r="2" fill="#006699"/>
+<circle cx="570.00" cy="111.77" r="2" fill="#006699"/>
+<circle cx="647.50" cy="80.47" r="2" fill="#006699"/>
+<circle cx="725.00" cy="50.00" r="2" fill="#006699"/>
+<text x="105" y="396" fill="#006699">Analytical</text>
+<polyline points="105.00,325.00 182.50,285.36 260.00,247.75 337.50,211.83 415.00,177.31 492.50,144.01 570.00,111.77 647.50,80.47 725.00,50.00" fill="none" stroke="#b54416" stroke-width="1.7"/>
+<circle cx="105.00" cy="325.00" r="2" fill="#b54416"/>
+<circle cx="182.50" cy="285.36" r="2" fill="#b54416"/>
+<circle cx="260.00" cy="247.75" r="2" fill="#b54416"/>
+<circle cx="337.50" cy="211.83" r="2" fill="#b54416"/>
+<circle cx="415.00" cy="177.31" r="2" fill="#b54416"/>
+<circle cx="492.50" cy="144.01" r="2" fill="#b54416"/>
+<circle cx="570.00" cy="111.77" r="2" fill="#b54416"/>
+<circle cx="647.50" cy="80.47" r="2" fill="#b54416"/>
+<circle cx="725.00" cy="50.00" r="2" fill="#b54416"/>
+<text x="312" y="396" fill="#b54416">Thorne Lab</text>
+</g></svg>
