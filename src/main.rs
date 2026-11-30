@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 use thorne_lab::{
-    Config,
+    Config, replay,
     research::{self, Chronology, Evolution},
 };
 
@@ -51,6 +51,17 @@ enum Command {
         /// Save the evolution history to a new CSV file
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Save a complete, indexed analytical expansion recording
+        #[arg(long)]
+        record: Option<PathBuf>,
+    },
+    /// Inspect an expansion recording and optionally stream its samples as CSV
+    Replay {
+        recording: PathBuf,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        frame: u64,
     },
     /// Test a prescribed mouth clock offset and exterior return path
     Chronology {
@@ -77,8 +88,15 @@ fn execute() -> Result<(), String> {
             config,
             evolution,
             csv,
+            record,
         }) => {
-            let epochs = evolution.solve(&config.run()?)?;
+            let run = config.run()?;
+            let epochs = evolution.solve(&run)?;
+            if let Some(path) = record {
+                let (metadata, frames) = replay::generate(&run, evolution)?;
+                replay::save(&path, &metadata, &frames)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+            }
             if let Some(path) = csv {
                 let file =
                     File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -86,6 +104,26 @@ fn execute() -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
             }
             println!("{}", research::evolution_summary(&epochs));
+            Ok(())
+        }
+        Some(Command::Replay {
+            recording,
+            csv,
+            frame,
+        }) => {
+            let mut source = replay::Recording::open(&recording).map_err(|e| e.to_string())?;
+            let snapshot = source.frame(frame).map_err(|e| e.to_string())?;
+            println!(
+                "{} · {}",
+                source.metadata().model,
+                source.metadata().time_convention
+            );
+            println!("{snapshot:#?}");
+            if let Some(path) = csv {
+                let file =
+                    File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                replay::write_csv(&mut source, BufWriter::new(file)).map_err(|e| e.to_string())?;
+            }
             Ok(())
         }
         Some(Command::Run { config, csv }) => {

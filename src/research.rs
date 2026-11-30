@@ -18,7 +18,7 @@ pub fn stability(run: &Run) -> Result<String, String> {
     ))
 }
 
-fn ground_eigenvalue(extent: f64, intervals: usize) -> f64 {
+pub(crate) fn ground_eigenvalue(extent: f64, intervals: usize) -> f64 {
     // Centered second difference for -d²/dx² - 3/(1+x²)².
     let dx = 2.0 * extent / intervals as f64;
     let off = dx.powi(-2);
@@ -148,15 +148,14 @@ impl Chronology {
                 "Require finite separation in [0, 1e30] m and offset in [−1e30, 1e30] s.".into(),
             );
         }
-        let endpoint = run.points[run.points.len() - 1];
         // At both cut surfaces dt_ext = lapse * dt for matched stationary clocks.
-        let internal = endpoint.light_time * endpoint.lapse;
-        let external = self.separation / C;
-        let threshold = internal + external;
+        let legs = crate::causal::Legs::new(run, self.separation)?;
+        let internal = legs.interior_s;
+        let external = legs.exterior_s;
+        let threshold = legs.threshold();
         let margin = threshold - self.offset.abs();
-        let comparison_band = run.light_delta * endpoint.lapse
-            + f64::EPSILON
-                * (run.points.len() as f64 * internal + 8.0 * threshold.max(self.offset.abs()));
+        let comparison_band =
+            legs.resolution_s + f64::EPSILON * 8.0 * threshold.max(self.offset.abs());
         let result = if margin.abs() <= comparison_band {
             "Near the closed causal threshold at this resolution"
         } else if margin < 0.0 {

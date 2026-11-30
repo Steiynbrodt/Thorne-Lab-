@@ -1,10 +1,17 @@
 //! Scientific diagnostics for static, reflection-symmetric wormhole geometries.
 
+pub mod causal;
+pub mod collapse;
 mod config;
 pub mod geometry;
+pub mod linear_mode;
+pub mod particles;
 mod radial;
+pub mod replay;
 mod report;
 pub mod research;
+pub mod timeline;
+pub mod units;
 
 pub use config::Config;
 pub use radial::{Passage, Point, Run, Traveler};

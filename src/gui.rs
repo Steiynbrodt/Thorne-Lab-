@@ -1,4 +1,9 @@
+mod collapse;
+mod conjecture;
 mod help;
+mod mode;
+mod particles;
+mod timeline;
 
 use std::{fs::File, io::BufWriter};
 
@@ -6,6 +11,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use thorne_lab::{
     Config, Run,
     research::{self, Chronology, Epoch, Evolution},
+    units::{DisplayMode, Quantity},
 };
 
 const BLUE: Color32 = Color32::from_rgb(112, 203, 255);
@@ -38,10 +44,20 @@ enum View {
     Evolution,
     Chronology,
     Profile,
+    Timeline,
+    Particles,
+    Collapse,
+    Conjecture,
 }
 
 struct Lab {
     fields: [String; 6],
+    display: DisplayMode,
+    timeline: timeline::Workspace,
+    particles: particles::Workspace,
+    collapse: collapse::Workspace,
+    conjecture: conjecture::Workspace,
+    mode: mode::Workspace,
     run: Run,
     summary: String,
     view: View,
@@ -73,6 +89,12 @@ impl Lab {
         let profile_index = run.points.len() / 2;
         Self {
             fields: Self::fields(run.config),
+            display: DisplayMode::default(),
+            timeline: timeline::Workspace::default(),
+            particles: particles::Workspace::default(),
+            collapse: collapse::Workspace::default(),
+            conjecture: conjecture::Workspace::default(),
+            mode: mode::Workspace::default(),
             summary: run.summary(),
             run,
             view: View::Embedding,
@@ -111,6 +133,7 @@ impl Lab {
         self.summary = self.run.summary();
         self.stability = research::stability(&self.run);
         self.epochs = None;
+        self.mode.reset();
         Ok(())
     }
 
@@ -192,9 +215,17 @@ impl Lab {
                     (help::LATERAL_TIDE, t.map(|t| t.lateral_tide)),
                 ] {
                     help::label(ui, label);
-                    ui.monospace(
-                        value.map_or_else(|| "Unavailable".into(), |v| format!("{v:.6e}")),
-                    );
+                    if let Some(value) = value {
+                        if label == help::ENERGY_DENSITY {
+                            let (value, description) =
+                                Quantity::EnergyDensity.present(value, self.display);
+                            ui.monospace(value).on_hover_text(description);
+                        } else {
+                            ui.monospace(self.display.number(value));
+                        }
+                    } else {
+                        ui.monospace("Unavailable");
+                    }
                     ui.end_row();
                 }
             });
@@ -219,6 +250,13 @@ impl Lab {
                 .collect::<Vec<_>>()
         };
         match self.view {
+            View::Conjecture => self.conjecture.show(ui, &self.run, self.display),
+            View::Collapse => self.collapse.show(ui, &self.run, self.display),
+            View::Particles => self.particles.show(ui, self.run.config),
+            View::Timeline => {
+                self.timeline
+                    .show(ui, &self.run, &self.hubble, &self.duration, self.display)
+            }
             View::Embedding => {
                 ui.label("Euclidean embedding of the equatorial spatial slice");
                 chart(
@@ -293,6 +331,7 @@ impl Lab {
                     ),
                 );
                 show_result(ui, self.stability.as_deref());
+                self.mode.show(ui, &self.run);
             }
             View::Evolution => {
                 control(ui, help::HUBBLE, &mut self.hubble);
@@ -412,7 +451,14 @@ impl eframe::App for Lab {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         egui::TopBottomPanel::top("title").show(ctx, |ui| {
             ui.add_space(8.0);
-            ui.heading(egui::RichText::new("Thorne Lab").size(27.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.heading(egui::RichText::new("Thorne Lab").size(27.0));
+                ui.separator();
+                ui.label("Display");
+                for (mode, label) in DisplayMode::CHOICES {
+                    ui.selectable_value(&mut self.display, mode, label);
+                }
+            });
             ui.label("Static Morris–Thorne geometry  ·  b(r) = r₀²/r  ·  Φ(r) = a r₀/r");
             ui.add_space(8.0);
         });
@@ -426,6 +472,10 @@ impl eframe::App for Lab {
             ui.horizontal_wrapped(|ui| {
                 for (view, title) in [
                     (View::Embedding, "Geometry"),
+                    (View::Timeline, "Simulation Timeline"),
+                    (View::Particles, "Particle Laboratory"),
+                    (View::Collapse, "Collapse Laboratory"),
+                    (View::Conjecture, "Conjecture Laboratory"),
                     (View::Profile, "Profile"),
                     (View::Stress, "Stress-energy"),
                     (View::Curvature, "Curvature"),
@@ -438,14 +488,24 @@ impl eframe::App for Lab {
                 }
             });
             ui.separator();
+            if self.view != View::Timeline {
+                self.timeline.deactivate();
+            }
+            if self.view != View::Particles { self.particles.deactivate(); }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 self.profiles(ui);
+                if matches!(self.view, View::Timeline | View::Particles | View::Collapse | View::Conjecture) { return; }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.heading("Run report");
                     help::button(ui, "The Profile tab explains individual quantities. The radial null integral [J/m²] is the radial NEC integrated along the selected light path with the stated affine normalization. Refinement values are absolute changes when the interval count doubles.");
                 });
                 ui.label(egui::RichText::new(&self.summary).monospace());
+                if self.display == DisplayMode::Redneck {
+                    let throat = self.run.points[self.run.points.len() / 2];
+                    let (value, description) = Quantity::EnergyDensity.present(throat.rho, self.display);
+                    ui.label(format!("Throat energy density · {value}")).on_hover_text(description);
+                }
             });
         });
     }
@@ -480,6 +540,16 @@ fn show_result(ui: &mut egui::Ui, result: Result<&str, &String>) {
 type Series<'a> = (&'a str, Color32, Vec<(f64, f64)>);
 
 fn chart(ui: &mut egui::Ui, x_label: help::Label, y_label: help::Label, series: &[Series<'_>]) {
+    chart_marked(ui, x_label, y_label, series, None);
+}
+
+fn chart_marked(
+    ui: &mut egui::Ui,
+    x_label: help::Label,
+    y_label: help::Label,
+    series: &[Series<'_>],
+    marker: Option<f64>,
+) {
     help::label(ui, y_label);
     let (response, painter) = ui.allocate_painter(
         egui::vec2(ui.available_width().max(165.0), 215.0),
@@ -493,6 +563,7 @@ fn chart(ui: &mut egui::Ui, x_label: help::Label, y_label: help::Label, series: 
         let (min, max) = series
             .iter()
             .flat_map(|(_, _, data)| data.iter())
+            .filter(|p| p.0.is_finite() && p.1.is_finite())
             .map(dimension)
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), value| {
                 (min.min(value), max.max(value))
@@ -506,6 +577,10 @@ fn chart(ui: &mut egui::Ui, x_label: help::Label, y_label: help::Label, series: 
     };
     let (xmin, xmax) = bounds(|p| p.0);
     let (ymin, ymax) = bounds(|p| p.1);
+    if ![xmin, xmax, ymin, ymax].iter().all(|v| v.is_finite()) {
+        help::label(ui, x_label);
+        return;
+    }
     let map = |x: f64, y: f64| {
         Pos2::new(
             rect.left() + rect.width() * ((x - xmin) / (xmax - xmin)) as f32,
@@ -537,10 +612,22 @@ fn chart(ui: &mut egui::Ui, x_label: help::Label, y_label: help::Label, series: 
         );
     }
     for (_, color, data) in series {
-        painter.add(egui::Shape::line(
-            data.iter().map(|&(x, y)| map(x, y)).collect(),
-            Stroke::new(2.0_f32, *color),
-        ));
+        for segment in data
+            .split(|p| !p.0.is_finite() || !p.1.is_finite())
+            .filter(|s| !s.is_empty())
+        {
+            if let [(x, y)] = segment {
+                painter.circle_filled(map(*x, *y), 2.0, *color);
+            } else {
+                painter.add(egui::Shape::line(
+                    segment.iter().map(|&(x, y)| map(x, y)).collect(),
+                    Stroke::new(2.0_f32, *color),
+                ));
+            }
+        }
+    }
+    if let Some(x) = marker.filter(|x| (xmin..=xmax).contains(x)) {
+        painter.line_segment([map(x, ymin), map(x, ymax)], Stroke::new(1.5_f32, GREEN));
     }
     if let Some(pointer) = response.hover_pos().filter(|p| rect.contains(*p)) {
         let x = xmin + (xmax - xmin) * ((pointer.x - rect.left()) / rect.width()) as f64;
@@ -548,6 +635,7 @@ fn chart(ui: &mut egui::Ui, x_label: help::Label, y_label: help::Label, series: 
         for (name, _, data) in series.iter().filter(|(name, _, _)| !name.is_empty()) {
             if let Some((sample_x, y)) = data
                 .iter()
+                .filter(|p| p.0.is_finite() && p.1.is_finite())
                 .min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()))
             {
                 details.push_str(&format!("\n{name}  {y:.5e}  (at {sample_x:.5e})"));
@@ -595,6 +683,10 @@ mod tests {
             View::Evolution,
             View::Chronology,
             View::Profile,
+            View::Timeline,
+            View::Particles,
+            View::Collapse,
+            View::Conjecture,
         ] {
             lab.view = view;
             let output = ctx.run(egui::RawInput::default(), |ctx| {
