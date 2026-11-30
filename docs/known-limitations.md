@@ -1,0 +1,14 @@
+# Known limitations and open discrepancies
+
+- The nonlinear validation branch does not reproduce the published centered Gaussian in log radius, radiative boundary conditions, or the λ=1 collapse benchmark. Its compact profile and λ=0 formulation support equation-level and continuum-static tests. The signed compact runs leave the published late black hole mass, event horizon and expansion asymptote unverified. [González, Guzmán and Sarbach II](https://arxiv.org/abs/0806.1370)
+- The collapse pilot's coordinate or numerical breakdown label groups causes that cannot always be identified from accepted frames. This framework leaves the cause unresolved when independent evidence is insufficient. Contraction and local trapped-surface candidates do not prove permanent closure.
+- Linear verification covers the zero-mass Ellis case and the unstable spherical master mode. Redshifted matter-specific and nonspherical sectors remain outside the check.
+- Angular geodesic benchmarks cover matched ultrastatic null rays. Redshifted, massive, near-critical or arbitrarily long trajectories need further independent tests.
+- The optical archive has no production time-domain Maxwell solver. The independent comparison audits selected stationary multipoles. It cannot reconstruct the historical script and software environment, and it leaves beam coupling and backreaction unverified. Near-unit reflected power is a poor convergence observable for mode 5. [Failed evidence](../validation/evidence/maxwell-mode5-reflection-order.json)
+- Magnetic and plate results validate algebra within stipulated approximations. The program does not derive the source from quantum field dynamics, establish physical wormhole formation, compute sustaining power, or determine incident-beam loading. A scalar disturbance's energy has no nuclear-yield interpretation.
+- Numerical tolerance, mesh refinement and roundoff tests address implementation error. No error percentage in those tests bounds unknown physical effects, exotic-source availability or the physical attainability of the assumed topology.
+- Chronology diagnostics use a prescribed clock shift and fixed two-leg route. They cannot establish actual time travel, chronology protection or causality in a physically formed pair.
+
+## Scenario and playback
+
+The applied Scenario is the source for static geometry, radial passages and new compatible runs. Recorded expansion and particle trajectories retain their original radius, domain, redshift assumptions and other recorded parameters. The Collapse Laboratory uses its own grid and evolves its own lapse while inheriting a dimensional radius scale at launch. Quantum budget inputs are separate analytical estimates. The viewport shows which result it is drawing and displays the applied Scenario alongside it. Applying new settings leaves already calculated or loaded frames intact. Start a new run to use updated applicable inputs.

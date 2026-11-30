@@ -8,11 +8,12 @@ mod quantum_budget;
 mod timeline;
 mod viewport;
 
-use std::{fs::File, io::BufWriter};
+use std::path::Path;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use thorne_lab::{
     Config, Run,
+    output_path::write_numbered,
     research::{self, Chronology, Epoch, Evolution},
     units::{DisplayMode, Quantity},
 };
@@ -192,16 +193,15 @@ impl Lab {
             ui,
             (
                 "CSV path",
-                "Enter a filename such as thorne-profile.csv or a full path. A relative path is saved in the working directory. Choose a new path for each export.",
+                "Enter a filename such as thorne-profile.csv or a full path. A relative path is saved in the working directory. If the file exists, the export adds a numbered suffix.",
             ),
         );
         ui.text_edit_singleline(&mut self.export_path)
             .labelled_by(id);
         if ui.button("Save current result").clicked() {
-            self.status = match File::create_new(self.export_path.trim())
-                .and_then(|file| self.run.write_csv(BufWriter::new(file)))
+            self.status = match write_numbered(Path::new(self.export_path.trim()), |writer| self.run.write_csv(writer))
             {
-                Ok(()) => format!("Saved {}", self.export_path.trim()),
+                Ok(path) => format!("Saved {}", path.display()),
                 Err(error) => format!("Export failed: {error}"),
             };
         }
@@ -224,6 +224,11 @@ impl Lab {
                 ui.selectable_value(&mut self.viewport_source, source, label);
             }
         });
+        let config = self.run.config;
+        ui.label(format!(
+            "Applied scenario · r₀ {:.5e} m · extent ±{:.3} r₀ · redshift a {:+.3}",
+            config.radius, config.extent, config.redshift,
+        ));
         self.timeline.keep_active(self.viewport_source == ViewportSource::Expansion);
         if self.viewport_source != ViewportSource::Radial { self.radial_viewport.pause(); }
         if self.viewport_source != ViewportSource::Particles { self.particles.deactivate(); }
@@ -390,11 +395,10 @@ impl Lab {
                                 ),
                             );
                             if ui.button("Save evolution CSV to export path").clicked() {
-                                self.status = match File::create_new(self.export_path.trim())
-                                    .and_then(|file| {
-                                        research::write_evolution_csv(epochs, BufWriter::new(file))
+                                self.status = match write_numbered(Path::new(self.export_path.trim()), |writer| {
+                                        research::write_evolution_csv(epochs, writer)
                                     }) {
-                                    Ok(()) => format!("Saved {}", self.export_path.trim()),
+                                    Ok(path) => format!("Saved {}", path.display()),
                                     Err(error) => format!("Export failed: {error}"),
                                 };
                             }
@@ -489,7 +493,7 @@ impl eframe::App for Lab {
             }
             ui.add_space(8.0);
         });
-        if self.scenario_open && self.view != View::Viewport {
+        if self.scenario_open {
             egui::SidePanel::left("scenario")
                 .default_width(220.0)
                 .min_width(185.0)

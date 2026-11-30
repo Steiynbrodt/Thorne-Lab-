@@ -118,6 +118,7 @@ impl ResultSet {
                 && other.positive_pulse.is_none()
                 && self.data == other.data
                 && self.settings == other.settings
+                && self.courant_limit == other.courant_limit
                 && self.frames.len() <= other.frames.len()
                 && self
                     .frames
@@ -132,6 +133,12 @@ impl ResultSet {
                 paired: control.is_some(),
             };
         };
+
+        let exact_static_reference = control.is_none()
+            && self.data.amplitude == 0.0
+            && self
+                .positive_pulse
+                .is_none_or(|pulse| pulse.amplitude == 0.0);
 
         let mut changes = Vec::with_capacity(self.frames.len());
         let mut first_trapped_candidate_time = None;
@@ -149,7 +156,8 @@ impl ResultSet {
                     .fold(0.0_f64, f64::max)
             });
             let floor = EXPANSION_FLOOR.max(4.0 * noise);
-            if first_trapped_candidate_time.is_none()
+            if !exact_static_reference
+                && first_trapped_candidate_time.is_none()
                 && frame
                     .points
                     .windows(2)
@@ -163,7 +171,9 @@ impl ResultSet {
         } else {
             let tail = &changes[changes.len() - 3..];
             let contracted = changes.iter().any(|change| *change < -RADIUS_FLOOR);
-            if tail.iter().all(|change| *change < -RADIUS_FLOOR) {
+            if exact_static_reference && changes.iter().any(|change| change.abs() > RADIUS_FLOOR) {
+                RadiusTrend::Unresolved
+            } else if tail.iter().all(|change| *change < -RADIUS_FLOOR) {
                 RadiusTrend::PersistentContraction
             } else if tail.iter().all(|change| *change > RADIUS_FLOOR) {
                 RadiusTrend::Expansion
@@ -296,6 +306,21 @@ pub fn solve_with_disturbance(
     cancelled: &AtomicBool,
     progress: impl Fn(usize),
 ) -> Result<ResultSet, String> {
+    solve_with_courant(data, settings, disturbance, CFL, cancelled, progress)
+}
+
+/// Run the same evolution with an independently controlled time step.
+pub fn solve_with_courant(
+    data: InitialData,
+    settings: Settings,
+    disturbance: Option<(PositivePulse, PulseMode)>,
+    courant: f64,
+    cancelled: &AtomicBool,
+    progress: impl Fn(usize),
+) -> Result<ResultSet, String> {
+    if !(0.01..=CFL).contains(&courant) {
+        return Err("Courant limit must be in [0.01, 0.25].".into());
+    }
     let pulse = disturbance.map(|(pulse, _)| pulse);
     if !(64..=4096).contains(&data.intervals) {
         return Err("Evolution requires 64–4096 spatial intervals.".into());
@@ -309,7 +334,7 @@ pub fn solve_with_disturbance(
     if !(1e-4..=8.0).contains(&settings.duration)
         || !(1e-8..=0.1).contains(&settings.constraint_limit)
         || causal_cut <= data.width
-        || settings.duration / (dx * CFL) > 20_000.0
+        || settings.duration / (dx * courant) > 20_000.0
     {
         return Err("Use duration in [1e-4, 8], constraint limit in [1e-8, 0.1], and keep the bump plus its causal buffer inside the domain.".into());
     }
@@ -345,7 +370,7 @@ pub fn solve_with_disturbance(
         positive_pulse: pulse,
         pulse_mode: disturbance.map(|(_, mode)| mode),
         dx,
-        courant_limit: CFL,
+        courant_limit: courant,
         stop: Stop::Completed,
         stop_time: 0.0,
         frames: vec![],
@@ -360,7 +385,7 @@ pub fn solve_with_disturbance(
                 result.stop_time = time;
                 return Ok(result);
             }
-            let step = (target - time).min(CFL * dx);
+            let step = (target - time).min(courant * dx);
             rk4(&mut state, &mut temporary, &mut stages, dx, step);
             time += step;
             if state
@@ -559,6 +584,16 @@ mod tests {
         assert_eq!(result.stop, Stop::Completed);
         let frame = result.frames.last().unwrap();
         (frame, frame.points[frame.points.len() / 2])
+    }
+
+    #[test]
+    fn exact_static_solution_is_not_classified_as_physical_contraction() {
+        let control = run(0.0, 1024);
+        let final_radius = control.frames.last().unwrap().minimum().unwrap().radius;
+        assert!(1.0 - final_radius > 1e-5);
+        let assessment = control.assess(None);
+        assert_eq!(assessment.radius_trend, RadiusTrend::Unresolved);
+        assert_eq!(assessment.first_trapped_candidate_time, None);
     }
 
     #[test]

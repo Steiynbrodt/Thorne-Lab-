@@ -18,6 +18,16 @@ pub fn stability(run: &Run) -> Result<String, String> {
     ))
 }
 
+/// Report the discrete Ellis eigenvalue on a specified symmetric Dirichlet grid.
+pub fn stability_eigenvalue(extent: f64, intervals: usize) -> Result<f64, String> {
+    if !(1.0..=128.0).contains(&extent) || !(64..=16384).contains(&intervals)
+        || !intervals.is_multiple_of(2) || 2.0 * extent / intervals as f64 > 0.25
+    {
+        return Err("Use an even Ellis grid with 64–16384 intervals, extent 1–128 and spacing at most 0.25.".into());
+    }
+    Ok(ground_eigenvalue(extent, intervals))
+}
+
 pub(crate) fn ground_eigenvalue(extent: f64, intervals: usize) -> f64 {
     // Centered second difference for -d²/dx² - 3/(1+x²)².
     let dx = 2.0 * extent / intervals as f64;

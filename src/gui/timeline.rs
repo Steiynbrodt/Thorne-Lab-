@@ -215,6 +215,16 @@ impl Workspace {
         let scene = match &mut self.primary {
             None => Scene::Static(run),
             Some(source) => {
+                ui.label(format!(
+                    "Expansion result · starting r₀ {:.5e} m · extent ±{:.3} r₀ · H₀ {:.4e} s⁻¹",
+                    source.meta.radius_m, source.meta.extent_in_throat_radii, source.meta.initial_hubble_per_s,
+                ));
+                if source.meta.radius_m != run.config.radius
+                    || source.meta.extent_in_throat_radii != run.config.extent
+                    || run.config.redshift != 0.0
+                {
+                    ui.label("Playback uses the expansion result's inputs. Generate a new result to apply compatible Scenario settings.");
+                }
                 let index = self.clock.selected;
                 let fraction = if self.interpolate && index + 1 < source.meta.samples {
                     self.clock.fraction()
@@ -375,8 +385,8 @@ impl Workspace {
                 && ui.button("Record expansion").clicked()
             {
                 self.status =
-                    match replay::save(PathBuf::from(self.path.trim()).as_path(), meta, frames) {
-                        Ok(()) => "Recording saved.".into(),
+                    match replay::save_numbered(PathBuf::from(self.path.trim()).as_path(), meta, frames) {
+                        Ok(path) => format!("Saved {}", path.display()),
                         Err(error) => error.to_string(),
                     };
             }

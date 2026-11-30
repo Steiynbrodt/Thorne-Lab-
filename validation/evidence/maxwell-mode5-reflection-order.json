@@ -1,0 +1,33 @@
+{
+  "id": "maxwell:order:0.0:5",
+  "model": "independent fixed-background reference",
+  "reference": "Maxwell",
+  "equation": "Midpoint transfer integration of master equation",
+  "parameters": {
+    "cells": [
+      16384,
+      32768,
+      65536
+    ],
+    "extent": 80,
+    "a": 0.0,
+    "ell": 5
+  },
+  "expected": 2,
+  "calculated": 2.3090841989700666,
+  "absolute_error": 0.30908419897006656,
+  "relative_error": 0.15454209948503328,
+  "absolute_tolerance": null,
+  "observed_order": 2.3090841989700666,
+  "status": "fail",
+  "classification": "Exploratory",
+  "note": "Order belongs to the independent transfer method, not the archived RK solver.",
+  "error_budget": {
+    "spatial": "Compare the three tabulated spacings at fixed scheme and domain.",
+    "temporal": "Not applicable to this observable.",
+    "boundary": "Not applicable to this observable.",
+    "iterative": "Not applicable to this observable.",
+    "floating_point": "Difference floor 1e-15 in observable units.",
+    "model": "Not applicable to this observable."
+  }
+}

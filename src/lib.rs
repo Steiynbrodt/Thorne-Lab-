@@ -5,6 +5,7 @@ pub mod collapse;
 mod config;
 pub mod geometry;
 pub mod linear_mode;
+pub mod output_path;
 pub mod particles;
 pub mod quantum_budget;
 mod radial;

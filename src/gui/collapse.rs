@@ -226,6 +226,14 @@ impl Workspace {
         }
         let evolution = &mut self.evolution;
         let (compared, radius) = evolution.data.as_ref().unwrap();
+        ui.label(format!(
+            "Collapse result · reference r₀ {:.5e} m · grid extent ±{:.3} r₀ · {} intervals",
+            radius, compared.result.data.extent, compared.result.data.intervals,
+        ));
+        if *radius != run.config.radius {
+            ui.label("Playback uses the radius at launch. Evolve a new Collapse run to apply the Scenario radius.");
+        }
+        ui.label("The collapse model uses its own grid and evolves its own lapse.");
         let control = compared.control.as_ref().filter(|control| {
             compared.assessment.paired && control.frames.len() >= compared.result.frames.len()
         });
@@ -437,10 +445,10 @@ impl EvolutionView {
             ui.label(format!("Bracketed marginal future sphere at x={x:+.5e}, r={:.5e} m. Inspect resolution dependence.", radius * radius_m));
         }
         let (val, help) = Quantity::EnergyDensity.present(
-            center.rho_scaled * C.powi(4) / (8.0 * std::f64::consts::PI * G * radius_m.powi(2)),
+            (center.rho_scaled + center.positive_rho_scaled) * C.powi(4) / (8.0 * std::f64::consts::PI * G * radius_m.powi(2)),
             units,
         );
-        ui.label(format!("Normal-observer energy density at x=0 · {val}"))
+        ui.label(format!("Total normal-observer energy density at x=0 · {val}"))
             .on_hover_text(help);
         let x = (
             "Conformal coordinate x [r₀]",

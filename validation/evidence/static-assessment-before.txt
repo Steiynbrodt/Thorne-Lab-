@@ -1,0 +1,4 @@
+Radius trend PersistentContraction · reference initial slice
+Completed at conformal t = 8.000000e-1 r₀/c · 65 trusted frames
+Minimum sampled areal radius 9.99980593e-1 r₀ at x = 0.000000e0 r₀
+r(x=0) = 9.99980593e-1 r₀ · θ± = -9.847448e-5, -9.847448e-5 /r₀ · max |H| = 1.0163e-4 · max |M| = 1.8258e-5

@@ -238,16 +238,38 @@ pub fn save_iter(
     metadata: &Metadata,
     frames: impl IntoIterator<Item = Snapshot>,
 ) -> io::Result<()> {
-    let mut frames = frames.into_iter();
+    let header = recording_header(metadata)?;
+    let mut out = BufWriter::new(File::create_new(path)?);
+    write_recording(&mut out, &header, metadata.samples, frames)?;
+    out.flush()
+}
+
+pub fn save_numbered(path: &Path, metadata: &Metadata, frames: &[Snapshot]) -> io::Result<std::path::PathBuf> {
+    let header = recording_header(metadata)?;
+    crate::output_path::write_numbered(path, |out| {
+        write_recording(out, &header, metadata.samples, frames.iter().copied())
+    })
+}
+
+fn recording_header(metadata: &Metadata) -> io::Result<Vec<u8>> {
     let header = serde_json::to_vec(metadata)?;
     if header.len() > HEADER_LIMIT as usize {
         return Err(invalid("recording header is too large"));
     }
-    let mut out = BufWriter::new(File::create_new(path)?);
+    Ok(header)
+}
+
+fn write_recording(
+    mut out: impl Write,
+    header: &[u8],
+    samples: u64,
+    frames: impl IntoIterator<Item = Snapshot>,
+) -> io::Result<()> {
+    let mut frames = frames.into_iter();
     out.write_all(MAGIC)?;
     out.write_all(&(header.len() as u32).to_le_bytes())?;
-    out.write_all(&header)?;
-    for _ in 0..metadata.samples {
+    out.write_all(header)?;
+    for _ in 0..samples {
         let frame = frames
             .next()
             .ok_or_else(|| invalid("snapshot count differs from metadata"))?;
@@ -258,7 +280,7 @@ pub fn save_iter(
     if frames.next().is_some() {
         return Err(invalid("snapshot count differs from metadata"));
     }
-    out.flush()
+    Ok(())
 }
 
 pub struct Recording {

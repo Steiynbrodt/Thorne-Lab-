@@ -242,8 +242,8 @@ impl Workspace {
             }
             if let Some(experiment) = &self.experiment {
                 if ui.button("Record experiment JSON").clicked() {
-                    self.status = match experiment.save(&PathBuf::from(self.path.trim())) {
-                        Ok(()) => "Particle experiment recorded.".into(),
+                    self.status = match experiment.save_numbered(&PathBuf::from(self.path.trim())) {
+                        Ok(path) => format!("Saved {}", path.display()),
                         Err(error) => error,
                     };
                 }
@@ -275,9 +275,14 @@ impl Workspace {
             return;
         };
         ui.label(format!(
-            "Recorded test experiment · r₀ = {:.5e} m · a = {:.5e} · {}",
-            experiment.radius_m, experiment.redshift, experiment.time_convention
+            "Recorded test experiment · r₀ {:.5e} m · extent ±{:.3} r₀ · a {:+.3} · {}",
+            experiment.radius_m, experiment.extent, experiment.redshift, experiment.time_convention
         ));
+        if experiment.radius_m != config.radius || experiment.extent != config.extent
+            || experiment.redshift != config.redshift
+        {
+            ui.label("Playback uses recorded inputs. Run a new experiment to apply the Scenario.");
+        }
         ui.label(&experiment.hypothesis);
         let start = experiment
             .trajectories

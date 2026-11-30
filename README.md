@@ -2,7 +2,7 @@
 
 A Rust desktop and terminal laboratory for a static, spherical Morris–Thorne wormhole and two matter-specific Ellis benchmarks. The geometry, stress-energy, and radial geodesic calculations follow chapters 2–4 and chapter 13 B–C of [the supplied formula collection](Wurmloch_Physik_Formelsammlung_und_Pseudocode.pdf). Chronology uses the framework in chapter 7.
 
-For a walkthrough of the desktop workspaces, profile fields, and terminal commands, see the [user manual](docs/manual.md). The [verification record](docs/verification.md) lists the automated tests and numerical experiments.
+For a walkthrough of the desktop workspaces, profile fields, and terminal commands, see the [user manual](docs/manual.md). The [verification record](docs/verification.md) lists the automated tests and numerical experiments. The [independent validation framework](validation/README.md) documents reference calculations, convergence, and known discrepancies.
 
 ## Run
 
@@ -19,7 +19,7 @@ cargo build --release --locked
 cargo test --locked
 ```
 
-Use `--help` on any command. In the desktop app, edit the scenario, select **Run simulation**, then open the relevant tab. **Save current result** writes a new profile CSV. The Evolution tab also exports the time series to the chosen path. Existing files are protected. For a shell pipeline, `run --csv -` writes the CSV to stdout and the report to stderr.
+Use `--help` on any command. In the desktop app, edit the scenario, select **Run simulation**, then open the relevant tab. **Save current result** writes a new profile CSV. The Evolution tab also exports the time series to the chosen path. Repeated exports use the next numbered filename and keep existing files intact. For a shell pipeline, `run --csv -` writes the CSV to stdout and the report to stderr.
 
 ## Model and interpretation
 

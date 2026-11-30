@@ -15,7 +15,7 @@ use thorne_lab::{
         InitialData,
         evolution::{self, PositivePulse, PulseMode, Settings},
     },
-    particles, quantum_budget::{Budget, MagneticBudget}, replay,
+    output_path::write_numbered, particles, quantum_budget::{Budget, MagneticBudget}, replay,
     research::{self, Chronology, Evolution},
 };
 
@@ -213,14 +213,14 @@ fn execute() -> Result<(), String> {
             let epochs = evolution.solve(&run)?;
             if let Some(path) = record {
                 let (metadata, frames) = replay::generate(&run, evolution)?;
-                replay::save(&path, &metadata, &frames)
+                let actual = replay::save_numbered(&path, &metadata, &frames)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
+                println!("Saved {}", actual.display());
             }
             if let Some(path) = csv {
-                let file =
-                    File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                research::write_evolution_csv(&epochs, BufWriter::new(file))
-                    .map_err(|e| e.to_string())?;
+                let actual = write_numbered(&path, |writer| research::write_evolution_csv(&epochs, writer))
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                println!("Saved {}", actual.display());
             }
             println!("{}", research::evolution_summary(&epochs));
             Ok(())
@@ -239,9 +239,9 @@ fn execute() -> Result<(), String> {
             );
             println!("{snapshot:#?}");
             if let Some(path) = csv {
-                let file =
-                    File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                replay::write_csv(&mut source, BufWriter::new(file)).map_err(|e| e.to_string())?;
+                let actual = write_numbered(&path, |writer| replay::write_csv(&mut source, writer))
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                println!("Saved {}", actual.display());
             }
             Ok(())
         }
@@ -275,11 +275,12 @@ fn execute() -> Result<(), String> {
                 &AtomicBool::new(false),
                 |_| {},
             )?;
-            experiment.save(&record)?;
+            let actual = experiment.save_numbered(&record)?;
             println!(
-                "Recorded {} trajectories · {}",
+                "Recorded {} trajectories · {} · {}",
                 experiment.trajectories.len(),
-                experiment.time_convention
+                experiment.time_convention,
+                actual.display()
             );
             Ok(())
         }
@@ -341,12 +342,10 @@ fn execute() -> Result<(), String> {
                 );
             }
             if let Some(path) = record {
-                use std::io::Write;
-                let file =
-                    File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let mut writer = BufWriter::new(file);
-                serde_json::to_writer(&mut writer, &result).map_err(|e| e.to_string())?;
-                writer.flush().map_err(|e| e.to_string())?;
+                let actual = write_numbered(&path, |writer| {
+                    serde_json::to_writer(writer, &result).map_err(io::Error::from)
+                }).map_err(|e| format!("{}: {e}", path.display()))?;
+                println!("Saved {}", actual.display());
             }
             if result.stop != evolution::Stop::Completed {
                 return Err("Evolution ended before the requested interval. Inspect the stop reason and last accepted diagnostics.".into());
@@ -362,11 +361,10 @@ fn execute() -> Result<(), String> {
                         .map_err(|e| e.to_string())?;
                 }
                 Some(path) => {
-                    let file =
-                        File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                    run.write_csv(BufWriter::new(file))
+                    let actual = write_numbered(path, |writer| run.write_csv(writer))
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                     println!("{}", run.summary());
+                    println!("Saved {}", actual.display());
                 }
                 None => println!("{}", run.summary()),
             }

@@ -130,6 +130,12 @@ impl Experiment {
         writer.flush().map_err(|e| e.to_string())
     }
 
+    pub fn save_numbered(&self, path: &Path) -> Result<std::path::PathBuf, String> {
+        crate::output_path::write_numbered(path, |writer| {
+            serde_json::to_writer(writer, self).map_err(std::io::Error::from)
+        }).map_err(|error| error.to_string())
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         const MAX_LEN: u64 = 128 * 1024 * 1024;
         let file = File::open(path).map_err(|e| e.to_string())?;

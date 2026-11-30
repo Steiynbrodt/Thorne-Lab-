@@ -25,3 +25,7 @@ rustc-ice-*.txt
 
 # Local speculative research notes
 /ftl-research-notes.txt
+
+# Validation scratch runs and Python bytecode
+/validation/out/
+__pycache__/

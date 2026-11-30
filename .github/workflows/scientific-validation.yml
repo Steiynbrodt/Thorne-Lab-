@@ -1,0 +1,57 @@
+name: Scientific validation
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '21 05 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: ${{ matrix.stage }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [fast-correctness, analytical-benchmarks, numerical-convergence]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: actions/setup-python@v5
+        if: matrix.stage == 'numerical-convergence'
+        with:
+          python-version: '3.14.10'
+      - if: matrix.stage == 'fast-correctness'
+        run: cargo +1.99.1 test --locked --lib --bins
+      - if: matrix.stage == 'analytical-benchmarks'
+        run: cargo +1.99.1 test --locked --test scientific_validation
+      - if: matrix.stage == 'numerical-convergence'
+        run: RUSTUP_TOOLCHAIN=1.99.1 python validation/run.py --tier convergence --output validation/out/convergence
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.stage == 'numerical-convergence'
+        with:
+          name: numerical-convergence
+          path: validation/out/convergence
+          if-no-files-found: warn
+
+  extended:
+    name: extended-research-validation
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.10'
+      - run: RUSTUP_TOOLCHAIN=1.99.1 python validation/run.py --tier extended --output validation/out/extended
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extended-scientific-validation
+          path: validation/out/extended
+          if-no-files-found: warn
