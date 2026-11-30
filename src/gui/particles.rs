@@ -223,13 +223,12 @@ impl Workspace {
         if !self.status.is_empty() {
             ui.label(&self.status);
         }
+        let mut repeat = None;
         ui.horizontal_wrapped(|ui| {
             ui.text_edit_singleline(&mut self.path);
+            let idle = self.load.is_none() && self.job.is_none();
             if ui
-                .add_enabled(
-                    self.load.is_none() && self.job.is_none(),
-                    egui::Button::new("Open experiment JSON"),
-                )
+                .add_enabled(idle, egui::Button::new("Open experiment JSON"))
                 .clicked()
             {
                 let path = PathBuf::from(self.path.trim());
@@ -241,15 +240,37 @@ impl Workspace {
                 });
                 self.load = Some(receive);
             }
-            if let Some(experiment) = &self.experiment
-                && ui.button("Record experiment JSON").clicked()
-            {
-                self.status = match experiment.save(&PathBuf::from(self.path.trim())) {
-                    Ok(()) => "Particle experiment recorded.".into(),
-                    Err(error) => error,
-                };
+            if let Some(experiment) = &self.experiment {
+                if ui.button("Record experiment JSON").clicked() {
+                    self.status = match experiment.save(&PathBuf::from(self.path.trim())) {
+                        Ok(()) => "Particle experiment recorded.".into(),
+                        Err(error) => error,
+                    };
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new("Repeat recorded inputs"))
+                    .clicked()
+                {
+                    self.drafts = experiment
+                        .trajectories
+                        .iter()
+                        .map(|tr| tr.launch.clone())
+                        .collect();
+                    self.selected = 0;
+                    self.integration = experiment.integration;
+                    self.hypothesis = experiment.hypothesis.clone();
+                    repeat = Some(Config {
+                        radius: experiment.radius_m,
+                        extent: experiment.extent,
+                        redshift: experiment.redshift,
+                        ..config
+                    });
+                }
             }
         });
+        if let Some(config) = repeat {
+            self.run(ui, config);
+        }
         let Some(experiment) = &self.experiment else {
             return;
         };
@@ -302,7 +323,7 @@ impl Workspace {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         let time = start + (end - start) * self.clock.selected as f64 / (count - 1) as f64;
-        ui.label(format!("Coordinate cursor: {time:.9e} s. Trails and positions use samples at or before the cursor within each recorded run."));
+        ui.label(format!("Coordinate cursor: {time:.9e} s. Trails and positions use samples at or before the cursor within each recorded run. Arrows show projected momentum direction only."));
         let trails: Vec<_> = experiment
             .trajectories
             .iter()

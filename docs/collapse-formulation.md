@@ -17,3 +17,21 @@ References
 
 - [González, Guzmán and Sarbach, linear stability](https://arxiv.org/abs/0806.0608)
 - [González, Guzmán and Sarbach, nonlinear evolution, especially Sec. II](https://arxiv.org/abs/0806.1370)
+
+## Positive-energy pulse experiments
+
+The ordinary scalar uses `Rμν = −2χ_μχ_ν + 2ψ_μψ_ν` with both fields obeying their massless wave equations. The ordinary field contributes an independent positive normal-observer density. Its equation has the same wave operator as the ghost scalar. Its contribution to the conformal metric acceleration is `−ψ_t²+ψ_x²`; the constraint additions are `r(ψ_t²+ψ_x²)` to H and `r ψ_t ψ_x` to M.
+
+The first pulse experiment is time symmetric. Hold the candidate ghost profile fixed, prescribe a smooth compact ordinary scalar profile near a chosen radial coordinate, and set both normal scalar momenta and extrinsic curvature to zero. Reconstruct the proper radial metric from the Hamiltonian ODE `r_xx = (1−r_x²)/(2r) + r(χ_x²−ψ_x²)/2`, integrating outward from the center in both directions. The ordinary field carries positive gradient energy and can split into inward and outward components. It does not prescribe a one-way ingoing beam. A later one-way injection needs nonzero initial scalar momentum and a momentum-constraint solve, or an incoming characteristic boundary prescription with monitored constraint flux. The useful comparison pairs a no-pulse control with the same unperturbed ghost and geometric throat data, and repeats both runs at several resolutions.
+
+### Positive-energy control comparison
+
+With zero initial radius bump, half-domain extent 8, final conformal time 2.5, and ordinary scalar amplitude 0.04, center −1.5 and half-width 0.9, the pilot produced the following dimensionless center radii.
+
+| Spatial intervals | No ordinary pulse | Ordinary pulse | Pulse minus control |
+| ---: | ---: | ---: | ---: |
+| 512 | 0.998786271 | 0.991817911 | −0.006968360 |
+| 1024 | 0.999696905 | 0.992726740 | −0.006970165 |
+| 2048 | 0.999924247 | 0.992953611 | −0.006970636 |
+
+The no-pulse solution is analytically static. Its small drift and same-sign numerical expansions near the throat decrease with refinement. The controlled radius difference survives refinement. This supports an early-time response in the chosen gauge and matter model. The asymmetric pulse can displace the minimum away from x=0, so the center radius is kept distinct from the minimum areal radius. Neither the finite-time radius comparison nor raw expansion signs determine the final fate of the spacetime.

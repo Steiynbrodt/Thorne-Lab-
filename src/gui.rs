@@ -3,7 +3,10 @@ mod conjecture;
 mod help;
 mod mode;
 mod particles;
+mod profile;
+mod quantum_budget;
 mod timeline;
+mod viewport;
 
 use std::{fs::File, io::BufWriter};
 
@@ -45,9 +48,11 @@ enum View {
     Chronology,
     Profile,
     Timeline,
+    Viewport,
     Particles,
     Collapse,
     Conjecture,
+    QuantumBudget,
 }
 
 struct Lab {
@@ -58,12 +63,14 @@ struct Lab {
     collapse: collapse::Workspace,
     conjecture: conjecture::Workspace,
     mode: mode::Workspace,
+    quantum_budget: quantum_budget::Workspace,
     run: Run,
     summary: String,
     view: View,
     export_path: String,
     status: String,
-    profile_index: usize,
+    profile: profile::Inspector,
+    scenario_open: bool,
     hubble: String,
     duration: String,
     separation: String,
@@ -86,7 +93,8 @@ impl Lab {
 
     fn new(run: Run) -> Self {
         let stability = research::stability(&run);
-        let profile_index = run.points.len() / 2;
+        let mut profile = profile::Inspector::default();
+        profile.reset(&run);
         Self {
             fields: Self::fields(run.config),
             display: DisplayMode::default(),
@@ -95,12 +103,14 @@ impl Lab {
             collapse: collapse::Workspace::default(),
             conjecture: conjecture::Workspace::default(),
             mode: mode::Workspace::default(),
+            quantum_budget: quantum_budget::Workspace::default(),
             summary: run.summary(),
             run,
             view: View::Embedding,
             export_path: "thorne-profile.csv".into(),
             status: String::new(),
-            profile_index,
+            profile,
+            scenario_open: true,
             hubble: "0.01".into(),
             duration: "100".into(),
             separation: "299792458".into(),
@@ -129,7 +139,8 @@ impl Lab {
                 .map_err(|_| "Enter a whole number of intervals.")?,
         };
         self.run = config.run()?;
-        self.profile_index = self.run.points.len() / 2;
+        self.fields = Self::fields(config);
+        self.profile.reset(&self.run);
         self.summary = self.run.summary();
         self.stability = research::stability(&self.run);
         self.epochs = None;
@@ -180,60 +191,6 @@ impl Lab {
         }
     }
 
-    fn profile(&mut self, ui: &mut egui::Ui) {
-        let points = &self.run.points;
-        let middle = points.len() / 2;
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut self.profile_index, 0..=points.len() - 1).text("Sample"));
-            help::button(ui, "Choose a row from the simulated profile. The first sample is the launch endpoint, the middle sample is the throat, and the last sample is the far endpoint.");
-            if ui.button("Go to throat").clicked() {
-                self.profile_index = middle;
-            }
-        });
-        let p = points[self.profile_index];
-        let t = p.traveler;
-        egui::Grid::new("profile sample")
-            .striped(true)
-            .show(ui, |ui| {
-                for (label, value) in [
-                    (help::PROPER_DISTANCE, Some(p.l)),
-                    (help::AREAL_RADIUS, Some(p.r)),
-                    (help::EMBEDDING, Some(p.z)),
-                    (help::LAPSE, Some(p.lapse)),
-                    (help::ENERGY_DENSITY, Some(p.rho)),
-                    (help::RADIAL_PRESSURE, Some(p.pr)),
-                    (help::TANGENTIAL_PRESSURE, Some(p.pt)),
-                    (help::NEC, Some(p.nec())),
-                    (help::RICCI, Some(p.ricci)),
-                    (help::SPATIAL_RICCI, Some(p.spatial_ricci)),
-                    (help::KRETSCHMANN, Some(p.kretschmann)),
-                    (help::LIGHT_TIME, Some(p.light_time)),
-                    (help::LOCAL_SPEED, t.map(|t| t.beta)),
-                    (help::TRAVELER_TIME, t.map(|t| t.time)),
-                    (help::TRAVELER_PROPER, t.map(|t| t.proper_time)),
-                    (help::RADIAL_TIDE, t.map(|t| t.radial_tide)),
-                    (help::LATERAL_TIDE, t.map(|t| t.lateral_tide)),
-                ] {
-                    help::label(ui, label);
-                    if let Some(value) = value {
-                        if label == help::ENERGY_DENSITY {
-                            let (value, description) =
-                                Quantity::EnergyDensity.present(value, self.display);
-                            ui.monospace(value).on_hover_text(description);
-                        } else {
-                            ui.monospace(self.display.number(value));
-                        }
-                    } else {
-                        ui.monospace("Unavailable");
-                    }
-                    ui.end_row();
-                }
-            });
-        if t.is_none() {
-            ui.label("Traveler values are available for through-crossings.");
-        }
-    }
-
     fn profiles(&mut self, ui: &mut egui::Ui) {
         let points = &self.run.points;
         let series_limited = |sample: fn(&thorne_lab::Point) -> (f64, f64)| {
@@ -250,6 +207,8 @@ impl Lab {
                 .collect::<Vec<_>>()
         };
         match self.view {
+            View::Viewport => self.timeline.full_view(ui, &self.run, true),
+            View::QuantumBudget => self.quantum_budget.show(ui, self.display),
             View::Conjecture => self.conjecture.show(ui, &self.run, self.display),
             View::Collapse => self.collapse.show(ui, &self.run, self.display),
             View::Particles => self.particles.show(ui, self.run.config),
@@ -321,7 +280,7 @@ impl Lab {
                     )],
                 );
             }
-            View::Profile => self.profile(ui),
+            View::Profile => self.profile.show(ui, &self.run, self.display),
             View::Stability => {
                 help::label(
                     ui,
@@ -454,28 +413,40 @@ impl eframe::App for Lab {
             ui.horizontal_wrapped(|ui| {
                 ui.heading(egui::RichText::new("Thorne Lab").size(27.0));
                 ui.separator();
+                ui.toggle_value(&mut self.scenario_open, "Scenario panel");
                 ui.label("Display");
                 for (mode, label) in DisplayMode::CHOICES {
                     ui.selectable_value(&mut self.display, mode, label);
                 }
             });
             ui.label("Static Morris–Thorne geometry  ·  b(r) = r₀²/r  ·  Φ(r) = a r₀/r");
+            if self.fields != Self::fields(self.run.config) {
+                ui.colored_label(
+                    GOLD,
+                    "Scenario has unapplied edits. Static results show the last successful run.",
+                );
+            }
             ui.add_space(8.0);
         });
-        egui::SidePanel::left("scenario")
-            .default_width(220.0)
-            .resizable(false)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
-            });
+        if self.scenario_open && self.view != View::Viewport {
+            egui::SidePanel::left("scenario")
+                .default_width(220.0)
+                .min_width(185.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+                });
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (view, title) in [
                     (View::Embedding, "Geometry"),
                     (View::Timeline, "Simulation Timeline"),
+                    (View::Viewport, "3D Viewport"),
                     (View::Particles, "Particle Laboratory"),
                     (View::Collapse, "Collapse Laboratory"),
                     (View::Conjecture, "Conjecture Laboratory"),
+                    (View::QuantumBudget, "Quantum Energy Budget"),
                     (View::Profile, "Profile"),
                     (View::Stress, "Stress-energy"),
                     (View::Curvature, "Curvature"),
@@ -488,26 +459,40 @@ impl eframe::App for Lab {
                 }
             });
             ui.separator();
-            if self.view != View::Timeline {
-                self.timeline.deactivate();
+            self.timeline.keep_active(matches!(self.view, View::Timeline | View::Viewport));
+            if self.view == View::Viewport {
+                self.timeline.detach_toggle(ui);
+                self.timeline.full_view(ui, &self.run, true);
+                return;
             }
             if self.view != View::Particles { self.particles.deactivate(); }
+            if self.view != View::Stability { self.mode.pause(); }
+            if self.view != View::Collapse { self.collapse.pause(); }
+            if self.view != View::Conjecture { self.conjecture.pause(); }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 self.profiles(ui);
-                if matches!(self.view, View::Timeline | View::Particles | View::Collapse | View::Conjecture) { return; }
+                if matches!(self.view, View::Timeline | View::Particles | View::Collapse | View::Conjecture | View::QuantumBudget) { return; }
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.heading("Run report");
-                    help::button(ui, "The Profile tab explains individual quantities. The radial null integral [J/m²] is the radial NEC integrated along the selected light path with the stated affine normalization. Refinement values are absolute changes when the interval count doubles.");
-                });
-                ui.label(egui::RichText::new(&self.summary).monospace());
-                if self.display == DisplayMode::Redneck {
-                    let throat = self.run.points[self.run.points.len() / 2];
-                    let (value, description) = Quantity::EnergyDensity.present(throat.rho, self.display);
-                    ui.label(format!("Throat energy density · {value}")).on_hover_text(description);
-                }
+                egui::CollapsingHeader::new("Run report")
+                    .id_salt(self.view == View::Profile)
+                    .default_open(self.view != View::Profile)
+                    .show(ui, |ui| {
+                        help::button(ui, "The radial null integral [J/m²] is the radial NEC integrated along the selected light path with the stated affine normalization. Refinement values are absolute changes when the interval count doubles.");
+                        ui.label(egui::RichText::new(&self.summary).monospace());
+                        if self.display == DisplayMode::Redneck {
+                            let throat = self.run.points[self.run.points.len() / 2];
+                            let (value, description) = Quantity::EnergyDensity.present(throat.rho, self.display);
+                            ui.label(format!("Throat energy density · {value}")).on_hover_text(description);
+                        }
+                    });
+
             });
         });
+        self.timeline.window(
+            ctx,
+            &self.run,
+            !matches!(self.view, View::Timeline | View::Viewport),
+        );
     }
 }
 
@@ -549,6 +534,17 @@ fn chart_marked(
     y_label: help::Label,
     series: &[Series<'_>],
     marker: Option<f64>,
+) {
+    chart_with_events(ui, x_label, y_label, series, marker, &[]);
+}
+
+fn chart_with_events(
+    ui: &mut egui::Ui,
+    x_label: help::Label,
+    y_label: help::Label,
+    series: &[Series<'_>],
+    marker: Option<f64>,
+    events: &[f64],
 ) {
     help::label(ui, y_label);
     let (response, painter) = ui.allocate_painter(
@@ -626,6 +622,9 @@ fn chart_marked(
             }
         }
     }
+    for &x in events.iter().filter(|x| (xmin..=xmax).contains(x)) {
+        painter.line_segment([map(x, ymin), map(x, ymax)], Stroke::new(1.0_f32, GOLD));
+    }
     if let Some(x) = marker.filter(|x| (xmin..=xmax).contains(x)) {
         painter.line_segment([map(x, ymin), map(x, ymax)], Stroke::new(1.5_f32, GREEN));
     }
@@ -687,6 +686,7 @@ mod tests {
             View::Particles,
             View::Collapse,
             View::Conjecture,
+            View::QuantumBudget,
         ] {
             lab.view = view;
             let output = ctx.run(egui::RawInput::default(), |ctx| {

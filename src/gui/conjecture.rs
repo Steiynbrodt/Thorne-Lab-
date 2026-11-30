@@ -1,4 +1,4 @@
-use super::{BLUE, GOLD, GREEN, chart, chart_marked};
+use super::{BLUE, GOLD, GREEN, chart, chart_with_events};
 use eframe::egui;
 use std::time::{Duration, Instant};
 use thorne_lab::{
@@ -100,7 +100,7 @@ impl Workspace {
         if self.clock.playing {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
-        let t = self.sweep.duration * self.clock.selected as f64 / 256.0;
+        let t = self.sweep.duration * (self.clock.selected as f64 + self.clock.fraction()) / 256.0;
         let offset = self.sweep.offset(t);
         let path = legs.route(t, offset);
         ui.label(format!("Exterior launch clock {t:.6e} s · prescribed offset {offset:+.6e} s · loop margin {:+.6e} s", path.margin));
@@ -110,18 +110,19 @@ impl Workspace {
         } else if path.margin < 0.0 {
             ui.label("Return precedes launch in the prescribed model.");
         }
-        for event in self.sweep.threshold_times(legs) {
+        let events = self.sweep.threshold_times(legs);
+        for &event in &events {
             if ui
                 .link(format!("Threshold at exterior launch clock {event:.6e} s"))
                 .clicked()
             {
                 self.clock
-                    .seek((256.0 * event / self.sweep.duration).round() as u64, 257);
+                    .seek_between(256.0 * event / self.sweep.duration, 257);
                 self.clock.playing = false;
                 ui.ctx().request_repaint();
             }
         }
-        chart_marked(
+        chart_with_events(
             ui,
             (
                 "Exterior launch time [s]",
@@ -154,6 +155,7 @@ impl Workspace {
                 ),
             ],
             Some(t),
+            &events,
         );
         let low = path.launch.min(path.receive).min(path.close);
         let high = path.launch.max(path.receive).max(path.close);

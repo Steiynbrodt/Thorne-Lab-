@@ -13,7 +13,7 @@ use thorne_lab::{
     C, G, Run,
     collapse::{
         InitialData, Slice,
-        evolution::{self, ResultSet, Settings},
+        evolution::{self, PositivePulse, ResultSet, Settings},
     },
     units::{DisplayMode, Quantity},
 };
@@ -167,6 +167,8 @@ struct Job {
 
 struct EvolutionView {
     settings: Settings,
+    use_pulse: bool,
+    pulse: PositivePulse,
     job: Option<Job>,
     data: Option<(ResultSet, f64)>,
     clock: thorne_lab::timeline::Timeline,
@@ -178,6 +180,12 @@ impl Default for EvolutionView {
     fn default() -> Self {
         Self {
             settings: Settings::default(),
+            use_pulse: false,
+            pulse: PositivePulse {
+                amplitude: 0.04,
+                center: -1.5,
+                width: 0.9,
+            },
             job: None,
             data: None,
             clock: thorne_lab::timeline::Timeline::new(),
@@ -209,6 +217,30 @@ impl EvolutionView {
             }
             self.job = None;
         }
+        ui.checkbox(
+            &mut self.use_pulse,
+            "Add a positive-energy ordinary scalar pulse",
+        );
+        if self.use_pulse {
+            ui.label("Time-symmetric pulse: positive gradient energy, with inward and outward components. The initial metric is reconstructed with the pulse included.");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.pulse.amplitude)
+                        .speed(0.001)
+                        .prefix("Pulse amplitude "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.pulse.center)
+                        .speed(0.05)
+                        .prefix("Pulse center x [r₀] "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.pulse.width)
+                        .speed(0.05)
+                        .prefix("Pulse half-width [r₀] "),
+                );
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::DragValue::new(&mut self.settings.duration)
@@ -228,16 +260,18 @@ impl EvolutionView {
                 .clicked()
             {
                 let settings = self.settings;
+                let pulse = self.use_pulse.then_some(self.pulse);
                 let (sender, receiver) = mpsc::channel();
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let count = Arc::new(AtomicUsize::new(0));
                 let (worker_cancel, worker_count) = (cancelled.clone(), count.clone());
                 let ctx = ui.ctx().clone();
                 thread::spawn(move || {
-                    let result = evolution::solve(data, settings, &worker_cancel, |n| {
-                        worker_count.store(n, Ordering::Relaxed);
-                        ctx.request_repaint();
-                    });
+                    let result =
+                        evolution::solve_with_pulse(data, settings, pulse, &worker_cancel, |n| {
+                            worker_count.store(n, Ordering::Relaxed);
+                            ctx.request_repaint();
+                        });
                     let _ = sender.send(result);
                     ctx.request_repaint();
                 });
@@ -314,8 +348,12 @@ impl EvolutionView {
             .filter(|p| p.theta_plus < 0.0 && p.theta_minus < 0.0)
             .count();
         ui.label(format!("Conformal coordinate time {:.8e} s · minimum sampled areal radius {:.6e} m at x={:.3e} · r₀ dx={:.3e} m", frame.time * radius_m / C, minimum.radius * radius_m, minimum.x, result.dx * radius_m));
-        ui.label(format!("Local θ+ = {:.4e}, θ− = {:.4e} [1/r₀] at x=0 · {trapped} grid samples have both future expansions negative", center.theta_plus, center.theta_minus));
-        ui.label("A negative pair identifies a candidate future-trapped sphere on this slice. Signs near zero require refinement. No event-horizon inference is made.");
+        ui.label(format!("Local θ+ = {:.4e}, θ− = {:.4e} [1/r₀] at x=0 · {trapped} grid samples have raw negative signs for both expansions", center.theta_plus, center.theta_minus));
+        ui.label("A negative pair identifies a candidate future-trapped sphere on this slice. A static control can also exhibit small negative signs at finite resolution. Compare against a control and refine before interpreting the signal. Event-horizon status is unresolved.");
+        let marginal = frame.marginal_future_radii(1e-5);
+        for (x, radius) in marginal.iter().take(8) {
+            ui.label(format!("Bracketed marginal future sphere at x={x:+.5e}, r={:.5e} m. Inspect resolution dependence.", radius * radius_m));
+        }
         let (val, help) = Quantity::EnergyDensity.present(
             center.rho_scaled * C.powi(4) / (8.0 * std::f64::consts::PI * G * radius_m.powi(2)),
             units,
@@ -375,6 +413,76 @@ impl EvolutionView {
                 GREEN,
                 frame.points.iter().map(|p| (p.x, p.scalar)).collect(),
             )],
+        );
+        if let Some(pulse) = result.positive_pulse {
+            ui.label(format!("Ordinary pulse included · amplitude {:.4e} · center {:.3} r₀ · half-width {:.3} r₀", pulse.amplitude, pulse.center, pulse.width));
+            chart(
+                ui,
+                x,
+                (
+                    "Ordinary scalar ψ",
+                    "Massless ordinary scalar with positive kinetic energy.",
+                ),
+                &[(
+                    "Positive-energy scalar",
+                    GOLD,
+                    frame
+                        .points
+                        .iter()
+                        .map(|p| (p.x, p.ordinary_scalar))
+                        .collect(),
+                )],
+            );
+            let density_unit = C.powi(4) / (8.0 * std::f64::consts::PI * G * radius_m.powi(2));
+            let (density, tooltip) = Quantity::EnergyDensity.present(
+                frame
+                    .points
+                    .iter()
+                    .map(|p| p.positive_rho_scaled)
+                    .fold(0.0, f64::max)
+                    * density_unit,
+                units,
+            );
+            ui.label(format!("Peak positive scalar energy density {density}"))
+                .on_hover_text(tooltip);
+            let energy_scale = C.powi(4) * radius_m / (2.0 * G);
+            let (energy, tooltip) =
+                Quantity::Energy.present(frame.positive_energy_integral() * energy_scale, units);
+            ui.label(format!(
+                "Positive scalar energy integrated over the displayed spatial slice · {energy}"
+            ))
+            .on_hover_text(tooltip);
+        }
+        let t = (
+            "Conformal time [s]",
+            "Elapsed coordinate time of the conformal gauge, rescaled by r₀/c.",
+        );
+        super::chart_marked(
+            ui,
+            t,
+            (
+                "Minimum areal radius [m]",
+                "Minimum over the causally buffered set of spatial grid points.",
+            ),
+            &[(
+                "Minimum radius",
+                GREEN,
+                result
+                    .frames
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.time * radius_m / C,
+                            f.points
+                                .iter()
+                                .map(|p| p.radius)
+                                .fold(f64::INFINITY, f64::min)
+                                * radius_m,
+                        )
+                    })
+                    .collect(),
+            )],
+            Some(frame.time * radius_m / C),
         );
         super::chart_marked(
             ui,

@@ -229,9 +229,16 @@ fn invalid(message: &str) -> io::Error {
 
 /// Writes full-precision IEEE-754 records with an explicitly versioned JSON header.
 pub fn save(path: &Path, metadata: &Metadata, frames: &[Snapshot]) -> io::Result<()> {
-    if frames.len() as u64 != metadata.samples {
-        return Err(invalid("snapshot count differs from metadata"));
-    }
+    save_iter(path, metadata, frames.iter().copied())
+}
+
+/// Accepts a streaming frame source and writes bounded memory regardless of sample count.
+pub fn save_iter(
+    path: &Path,
+    metadata: &Metadata,
+    frames: impl IntoIterator<Item = Snapshot>,
+) -> io::Result<()> {
+    let mut frames = frames.into_iter();
     let header = serde_json::to_vec(metadata)?;
     if header.len() > HEADER_LIMIT as usize {
         return Err(invalid("recording header is too large"));
@@ -240,10 +247,16 @@ pub fn save(path: &Path, metadata: &Metadata, frames: &[Snapshot]) -> io::Result
     out.write_all(MAGIC)?;
     out.write_all(&(header.len() as u32).to_le_bytes())?;
     out.write_all(&header)?;
-    for frame in frames {
+    for _ in 0..metadata.samples {
+        let frame = frames
+            .next()
+            .ok_or_else(|| invalid("snapshot count differs from metadata"))?;
         for value in frame.values() {
             out.write_all(&value.to_le_bytes())?;
         }
+    }
+    if frames.next().is_some() {
+        return Err(invalid("snapshot count differs from metadata"));
     }
     out.flush()
 }
@@ -318,6 +331,13 @@ impl Recording {
         let expected = self.metadata.duration_s * index as f64 / (self.metadata.samples - 1) as f64;
         if (frame.time - expected).abs() > 8.0 * f64::EPSILON * expected {
             return Err(invalid("inconsistent snapshot coordinate time"));
+        }
+        let expected_scale =
+            (1.0 + 1.5 * self.metadata.initial_hubble_per_s * frame.time).powf(2.0 / 3.0);
+        if !approximately(frame.scale, expected_scale) {
+            return Err(invalid(
+                "snapshot scale is incompatible with its coordinate timestamp",
+            ));
         }
         let expected_throat = self.metadata.radius_m * frame.scale;
         if !approximately(frame.throat, expected_throat) {
@@ -408,6 +428,38 @@ mod tests {
         let file = File::options().write(true).open(&path).unwrap();
         file.set_len(file.metadata().unwrap().len() - 1).unwrap();
         assert!(Recording::open(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn a_lazy_source_writes_and_seeks_without_collecting_frames() {
+        let run = Config::default().run().unwrap();
+        let (mut meta, frames) = generate(
+            &run,
+            Evolution {
+                duration: 2.0,
+                hubble: 0.0,
+            },
+        )
+        .unwrap();
+        meta.samples = 100_001;
+        meta.events.clear();
+        let template = frames[0];
+        let frames = (0..meta.samples).map(|i| Snapshot {
+            time: meta.duration_s * i as f64 / (meta.samples - 1) as f64,
+            ..template
+        });
+        let path = std::env::temp_dir().join(format!("thorne-test-stream-{}", std::process::id()));
+        save_iter(&path, &meta, frames).unwrap();
+        let mut recording = Recording::open(&path).unwrap();
+        assert_eq!(recording.frame(100_000).unwrap().time, 2.0);
+        assert_eq!(recording.frame(1).unwrap().time, 0.00002);
+        assert!(recording.frame(100_001).is_err());
+        let mut file = File::options().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(recording.data_offset + 56 * 50_001))
+            .unwrap();
+        file.write_all(&f64::NAN.to_le_bytes()).unwrap();
+        drop(recording);
+        assert!(Recording::open(&path).unwrap().frame(50_001).is_err());
         std::fs::remove_file(path).unwrap();
     }
 }

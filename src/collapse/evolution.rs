@@ -23,6 +23,27 @@ impl Default for Settings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct PositivePulse {
+    /// Dimensionless peak value of the ordinary scalar field.
+    pub amplitude: f64,
+    pub center: f64,
+    pub width: f64,
+}
+
+impl PositivePulse {
+    fn field(self, x: f64) -> (f64, f64) {
+        let s = (x - self.center) / self.width;
+        let d = 1.0 - s * s;
+        if d <= 0.0 {
+            return (0.0, 0.0);
+        }
+        (
+            self.amplitude * d.powi(4),
+            -8.0 * self.amplitude * s * d.powi(3) / self.width,
+        )
+    }
+}
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub enum Stop {
     Completed,
@@ -38,6 +59,7 @@ pub struct ResultSet {
     pub base_git_revision: Option<&'static str>,
     pub data: InitialData,
     pub settings: Settings,
+    pub positive_pulse: Option<PositivePulse>,
     pub dx: f64,
     pub courant_limit: f64,
     pub stop: Stop,
@@ -53,6 +75,43 @@ pub struct Frame {
     pub points: Vec<Point>,
 }
 
+impl Frame {
+    /// Integral over the displayed, causally buffered portion of the slice.
+    /// The scale is c⁴r₀/(2G) joules; this is a slice diagnostic, not an ADM energy.
+    pub fn positive_energy_integral(&self) -> f64 {
+        let density = |p: Point| p.positive_rho_scaled * p.metric_a.exp() * p.radius.powi(2);
+        self.points
+            .windows(2)
+            .map(|p| (p[1].x - p[0].x) * (density(p[0]) + density(p[1])) / 2.0)
+            .sum()
+    }
+
+    /// Bracket local marginal future spheres on this slice. A zero of one
+    /// future null expansion with the other strictly negative is required.
+    pub fn marginal_future_radii(&self, sign_tolerance: f64) -> Vec<(f64, f64)> {
+        let mut roots = Vec::new();
+        for pair in self.points.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            for (left, right, other_left, other_right) in [
+                (a.theta_plus, b.theta_plus, a.theta_minus, b.theta_minus),
+                (a.theta_minus, b.theta_minus, a.theta_plus, b.theta_plus),
+            ] {
+                if left == right || left * right > 0.0 || left == 0.0 {
+                    continue;
+                }
+                let fraction = left / (left - right);
+                if other_left + fraction * (other_right - other_left) < -sign_tolerance {
+                    roots.push((
+                        a.x + fraction * (b.x - a.x),
+                        a.radius + fraction * (b.radius - a.radius),
+                    ));
+                }
+            }
+        }
+        roots
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 pub struct Point {
     pub x: f64,
@@ -62,6 +121,9 @@ pub struct Point {
     pub radius_t: f64,
     pub metric_a_t: f64,
     pub scalar_t: f64,
+    pub ordinary_scalar: f64,
+    pub ordinary_scalar_t: f64,
+    pub positive_rho_scaled: f64,
     pub theta_plus: f64,
     pub theta_minus: f64,
     pub spatial_ricci: f64,
@@ -70,13 +132,23 @@ pub struct Point {
     pub momentum: f64,
 }
 
-type Cell = [f64; 6]; // r, a, χ, r_t, a_t, χ_t
+type Cell = [f64; 8]; // r, a, χ, r_t, a_t, χ_t, ψ, ψ_t
 const CFL: f64 = 0.25;
 const FRAME_INTERVALS: usize = 64;
 
 pub fn solve(
     data: InitialData,
     settings: Settings,
+    cancelled: &AtomicBool,
+    progress: impl Fn(usize),
+) -> Result<ResultSet, String> {
+    solve_with_pulse(data, settings, None, cancelled, progress)
+}
+
+pub fn solve_with_pulse(
+    data: InitialData,
+    settings: Settings,
+    pulse: Option<PositivePulse>,
     cancelled: &AtomicBool,
     progress: impl Fn(usize),
 ) -> Result<ResultSet, String> {
@@ -96,19 +168,42 @@ pub fn solve(
     {
         return Err("Use duration in [1e-4, 8], constraint limit in [1e-8, 0.1], and keep the bump plus its causal buffer inside the domain.".into());
     }
+    if let Some(pulse) = pulse
+        && (!(0.0..=0.1).contains(&pulse.amplitude)
+            || !(8.0 * dx..=causal_cut).contains(&pulse.width)
+            || !pulse.center.is_finite()
+            || pulse.center.abs() + pulse.width >= causal_cut)
+    {
+        return Err("The positive scalar pulse needs 0–0.1 amplitude, at least eight grid intervals across its half-width, and support within the buffered domain.".into());
+    }
     let mut state: Vec<Cell> = initial
         .points
         .iter()
-        .map(|p| [p.radius, 0.0, p.scalar, 0.0, 0.0, 0.0])
+        .map(|p| {
+            [
+                p.radius,
+                0.0,
+                p.scalar,
+                0.0,
+                0.0,
+                0.0,
+                pulse.map_or(0.0, |pulse| pulse.field(p.x).0),
+                0.0,
+            ]
+        })
         .collect();
-    let mut temporary = vec![[0.0; 6]; state.len()];
-    let mut stages = std::array::from_fn(|_| vec![[0.0; 6]; state.len()]);
+    if let Some(pulse) = pulse.filter(|p| p.amplitude != 0.0) {
+        reconstruct_metric(data, pulse, dx, &mut state)?;
+    }
+    let mut temporary = vec![[0.0; 8]; state.len()];
+    let mut stages = std::array::from_fn(|_| vec![[0.0; 8]; state.len()]);
     let mut result = ResultSet {
         model_version: "spherical-einstein-ghost-scalar-conformal/pilot-v1",
         software_version: env!("CARGO_PKG_VERSION"),
         base_git_revision: option_env!("THORNE_REVISION"),
         data,
         settings,
+        positive_pulse: pulse,
         dx,
         courant_limit: CFL,
         stop: Stop::Completed,
@@ -138,6 +233,23 @@ pub fn solve(
             }
         }
         let snapshot = diagnostics(&state, dx, target, causal_cut);
+        if snapshot.points.iter().any(|p| {
+            ![
+                p.theta_plus,
+                p.theta_minus,
+                p.rho_scaled,
+                p.positive_rho_scaled,
+                p.spatial_ricci,
+                p.hamiltonian,
+                p.momentum,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+        }) {
+            result.stop = Stop::CoordinateOrNumericalBreakdown;
+            result.stop_time = time;
+            return Ok(result);
+        }
         if !snapshot.max_hamiltonian.is_finite()
             || !snapshot.max_momentum.is_finite()
             || snapshot.max_hamiltonian.max(snapshot.max_momentum) > settings.constraint_limit
@@ -153,6 +265,48 @@ pub fn solve(
     Ok(result)
 }
 
+fn reconstruct_metric(
+    data: InitialData,
+    pulse: PositivePulse,
+    dx: f64,
+    state: &mut [Cell],
+) -> Result<(), String> {
+    let center = state.len() / 2;
+    let rhs = |x: f64, [r, dr]: [f64; 2]| -> Result<[f64; 2], String> {
+        let (_, _, ricci) = data.fields(x)?;
+        let ordinary_gradient = pulse.field(x).1;
+        Ok([
+            dr,
+            (1.0 - dr.powi(2)) / (2.0 * r) + r / 2.0 * (-ricci / 2.0 - ordinary_gradient.powi(2)),
+        ])
+    };
+    for direction in [-1.0, 1.0] {
+        let h = direction * dx;
+        let mut y = [state[center][0], 0.0];
+        for j in 1..=center {
+            let x = h * (j - 1) as f64;
+            let shift = |k: [f64; 2], dt: f64| [y[0] + dt * k[0], y[1] + dt * k[1]];
+            let a = rhs(x, y)?;
+            let b = rhs(x + h / 2.0, shift(a, h / 2.0))?;
+            let c = rhs(x + h / 2.0, shift(b, h / 2.0))?;
+            let d = rhs(x + h, shift(c, h))?;
+            for i in 0..2 {
+                y[i] += h / 6.0 * (a[i] + 2.0 * b[i] + 2.0 * c[i] + d[i]);
+            }
+            if !y.iter().all(|v| v.is_finite()) || y[0] <= 1e-3 {
+                return Err("Positive pulse has no regular reconstructed radial slice in the selected domain.".into());
+            }
+            let index = if direction < 0.0 {
+                center - j
+            } else {
+                center + j
+            };
+            state[index][0] = y[0];
+        }
+    }
+    Ok(())
+}
+
 fn slopes(grid: &[Cell], i: usize, dx: f64) -> Cell {
     std::array::from_fn(|j| (grid[i + 1][j] - grid[i - 1][j]) / (2.0 * dx))
 }
@@ -164,16 +318,18 @@ fn second(grid: &[Cell], i: usize, j: usize, dx: f64) -> f64 {
 fn rhs(grid: &[Cell], dx: f64, out: &mut [Cell]) {
     // At the fixed outer endpoints all time derivatives are zero.
     for i in 1..grid.len() - 1 {
-        let [r, a, _, rt, at, ct] = grid[i];
-        let [rx, _, cx, ..] = slopes(grid, i, dx);
+        let [r, a, _, rt, at, ct, _, pt] = grid[i];
+        let [rx, _, cx, _, _, _, px, _] = slopes(grid, i, dx);
         let area = (rx.powi(2) - rt.powi(2) - (2.0 * a).exp()) / r;
         out[i] = [
             rt,
             at,
             ct,
             second(grid, i, 0, dx) + area,
-            second(grid, i, 1, dx) + ct.powi(2) - cx.powi(2) - area / r,
+            second(grid, i, 1, dx) + ct.powi(2) - cx.powi(2) - area / r - pt.powi(2) + px.powi(2),
             second(grid, i, 2, dx) + 2.0 * (rx * cx - rt * ct) / r,
+            pt,
+            second(grid, i, 6, dx) + 2.0 * (rx * px - rt * pt) / r,
         ];
     }
 }
@@ -203,14 +359,15 @@ fn diagnostics(grid: &[Cell], dx: f64, time: f64, causal_cut: f64) -> Frame {
             if x.abs() > causal_cut {
                 return None;
             }
-            let [r, a, scalar, rt, at, ct] = grid[i];
-            let [rx, ax, cx, rtx, ..] = slopes(grid, i, dx);
+            let [r, a, scalar, rt, at, ct, ordinary_scalar, pt] = grid[i];
+            let [rx, ax, cx, rtx, _, _, px, _] = slopes(grid, i, dx);
             let rxx = second(grid, i, 0, dx);
             let em = (-a).exp();
             let hamiltonian = 2.0 * rxx + (rx.powi(2) - rt.powi(2) - (2.0 * a).exp()) / r
                 - 2.0 * (at * rt + ax * rx)
-                - r * (ct.powi(2) + cx.powi(2));
-            let momentum = rtx - at * rx - ax * rt - r * ct * cx;
+                - r * (ct.powi(2) + cx.powi(2))
+                + r * (pt.powi(2) + px.powi(2));
+            let momentum = rtx - at * rx - ax * rt - r * ct * cx + r * pt * px;
             max_hamiltonian = max_hamiltonian.max(hamiltonian.abs());
             max_momentum = max_momentum.max(momentum.abs());
             Some(Point {
@@ -221,6 +378,9 @@ fn diagnostics(grid: &[Cell], dx: f64, time: f64, causal_cut: f64) -> Frame {
                 radius_t: rt,
                 metric_a_t: at,
                 scalar_t: ct,
+                ordinary_scalar,
+                ordinary_scalar_t: pt,
+                positive_rho_scaled: em.powi(2) * (pt.powi(2) + px.powi(2)),
                 theta_plus: 2.0 * em * (rt + rx) / r,
                 theta_minus: 2.0 * em * (rt - rx) / r,
                 spatial_ricci: -4.0 * em.powi(2) * (rxx - ax * rx) / r
@@ -284,6 +444,15 @@ mod tests {
         assert!((3.5..4.5).contains(&((a.radius - b.radius) / (b.radius - c.radius))));
         let expanding = run(-0.005, 1024);
         let (_, d) = last(&expanding);
+        assert!(fine.frames[0].marginal_future_radii(1e-5).is_empty());
+        assert!(
+            fine.frames
+                .last()
+                .unwrap()
+                .marginal_future_radii(1e-5)
+                .len()
+                >= 2
+        );
         assert!(c.radius_t < -1e-4 && c.theta_plus < 0.0 && c.theta_minus < 0.0);
         assert!(d.radius_t > 1e-4 && d.theta_plus > 0.0 && d.theta_minus > 0.0);
     }
@@ -308,5 +477,74 @@ mod tests {
         .unwrap();
         assert_eq!(result.stop, Stop::ConstraintLimit);
         assert!(result.frames.is_empty());
+    }
+    #[test]
+    fn positive_pulse_reconstructs_the_constraint_and_evolves_separately() {
+        let pulse = PositivePulse {
+            amplitude: 0.04,
+            center: -2.0,
+            width: 0.9,
+        };
+        let make = |intervals| {
+            solve_with_pulse(
+                InitialData {
+                    amplitude: 0.0,
+                    intervals,
+                    extent: 8.0,
+                    width: 2.0,
+                },
+                Settings::default(),
+                Some(pulse),
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap()
+        };
+        let coarse = make(512);
+        let fine = make(1024);
+        assert_eq!(coarse.stop, Stop::Completed);
+        assert_eq!(fine.stop, Stop::Completed);
+        assert!(fine.frames[0].positive_energy_integral() > 0.0);
+        assert!(coarse.frames[0].max_hamiltonian / fine.frames[0].max_hamiltonian > 3.5);
+        assert!(
+            fine.frames[0]
+                .points
+                .iter()
+                .all(|p| p.positive_rho_scaled >= 0.0 && p.ordinary_scalar_t == 0.0)
+        );
+        assert!(
+            fine.frames[0]
+                .points
+                .iter()
+                .any(|p| p.x < 0.0 && p.positive_rho_scaled > 0.0)
+        );
+        assert!(
+            fine.frames
+                .last()
+                .unwrap()
+                .points
+                .iter()
+                .any(|p| p.ordinary_scalar_t.abs() > 1e-5)
+        );
+    }
+    #[test]
+    fn moving_the_fixed_boundary_keeps_central_results_consistent() {
+        let nominal = run(0.005, 512);
+        let widened = solve(
+            InitialData {
+                amplitude: 0.005,
+                width: 2.0,
+                extent: 10.0,
+                intervals: 640,
+            },
+            Settings::default(),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let (_, a) = last(&nominal);
+        let (_, b) = last(&widened);
+        assert!((a.radius - b.radius).abs() < 1e-12);
+        assert!((a.radius_t - b.radius_t).abs() < 1e-12);
     }
 }

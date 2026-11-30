@@ -1,6 +1,5 @@
 //! Visual clock and frame navigation. Physical timestamps come from the source.
 
-#[derive(Default)]
 pub struct Timeline {
     pub selected: u64,
     pub playing: bool,
@@ -11,13 +10,23 @@ pub struct Timeline {
     fractional_frame: f64,
 }
 
-impl Timeline {
-    pub fn new() -> Self {
+impl Default for Timeline {
+    fn default() -> Self {
         Self {
             speed: 1.0,
             updates_per_second: 30,
-            ..Self::default()
+            fractional_frame: 0.0,
+            selected: 0,
+            playing: false,
+            loop_playback: false,
+            playback_seconds: 0.0,
         }
+    }
+}
+
+impl Timeline {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn seek(&mut self, index: u64, count: u64) {

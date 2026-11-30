@@ -6,6 +6,7 @@ mod config;
 pub mod geometry;
 pub mod linear_mode;
 pub mod particles;
+pub mod quantum_budget;
 mod radial;
 pub mod replay;
 mod report;

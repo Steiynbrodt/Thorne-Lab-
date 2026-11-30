@@ -526,4 +526,52 @@ mod tests {
                 .all(|p| p[0].state.t_s <= p[1].state.t_s)
         );
     }
+    #[test]
+    fn adaptive_refinement_improves_a_photon_turn_and_recording_round_trips() {
+        let cfg = Config::default();
+        let launch = Launch {
+            x: -3.0,
+            kind: Kind::Photon,
+            heading_rad: 0.6,
+            ..Launch::default()
+        };
+        let run = |tolerance| {
+            simulate(
+                cfg,
+                std::slice::from_ref(&launch),
+                Integration {
+                    duration_in_r_over_c: 12.0,
+                    output_intervals: 4,
+                    tolerance,
+                },
+                "Analytical turning radius comparison".into(),
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap()
+        };
+        let coarse = run(1e-5);
+        let fine = run(1e-13);
+        let error = |experiment: &Experiment| {
+            let tr = &experiment.trajectories[0];
+            let b = tr.angular_momentum / tr.killing_energy;
+            let sample = tr
+                .events
+                .iter()
+                .find(|e| e.kind == EventKind::RadialTurningPoint)
+                .unwrap()
+                .state;
+            (sample.x + (b * b - 1.0).sqrt()).abs()
+        };
+        assert!(error(&fine) < error(&coarse));
+        let path =
+            std::env::temp_dir().join(format!("thorne-test-particle-{}", std::process::id()));
+        fine.save(&path).unwrap();
+        let loaded = Experiment::open(&path).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&loaded).unwrap(),
+            serde_json::to_vec(&fine).unwrap()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 }

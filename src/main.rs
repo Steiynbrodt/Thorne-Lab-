@@ -6,9 +6,15 @@ use std::{
     io::{self, BufWriter},
     path::PathBuf,
     process::ExitCode,
+    sync::atomic::AtomicBool,
 };
 use thorne_lab::{
-    Config, replay,
+    Config,
+    collapse::{
+        InitialData,
+        evolution::{self, PositivePulse, Settings},
+    },
+    particles, quantum_budget::{Budget, MagneticBudget}, replay,
     research::{self, Chronology, Evolution},
 };
 
@@ -63,6 +69,75 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         frame: u64,
     },
+    /// Run a JSON list of independent equatorial geodesics and record their histories
+    Particles {
+        #[command(flatten)]
+        config: Config,
+        /// JSON array of Launch values; omit to use the built-in massive probe
+        #[arg(long)]
+        launches: Option<PathBuf>,
+        #[arg(long)]
+        record: PathBuf,
+        #[arg(long, default_value_t = 12.0)]
+        duration: f64,
+        #[arg(long, default_value_t = 480)]
+        output_intervals: usize,
+        #[arg(long, default_value_t = 1e-9)]
+        tolerance: f64,
+        #[arg(
+            long,
+            default_value = "Which trajectories traverse the selected geometry?"
+        )]
+        hypothesis: String,
+    },
+    /// Run the coupled short-time Einstein–scalar pilot in units r0=c=1
+    Collapse {
+        #[arg(long, default_value_t = 0.005, allow_negative_numbers = true)]
+        amplitude: f64,
+        #[arg(long, default_value_t = 2.0)]
+        width: f64,
+        #[arg(long, default_value_t = 8.0)]
+        extent: f64,
+        #[arg(long, default_value_t = 1024)]
+        intervals: usize,
+        #[arg(long, default_value_t = 0.8)]
+        duration: f64,
+        #[arg(long, default_value_t = 0.004)]
+        constraint_limit: f64,
+        #[arg(long)]
+        pulse_amplitude: Option<f64>,
+        #[arg(long, default_value_t = -2.0, allow_negative_numbers = true)]
+        pulse_center: f64,
+        #[arg(long, default_value_t = 0.9)]
+        pulse_width: f64,
+        /// Write the dimensionless pilot state as JSON
+        #[arg(long)]
+        record: Option<PathBuf>,
+    },
+    /// Estimate Ellis support energy and compare with ideal quantum Casimir stress
+    QuantumBudget {
+        /// Throat diameter in nanometres
+        #[arg(long, default_value_t = 1064.0)]
+        diameter_nm: f64,
+        /// Ideal parallel-plate spacing in nanometres
+        #[arg(long, default_value_t = 100.0)]
+        gap_nm: f64,
+        /// Optional interval in seconds for the hypothetical |energy| / interval rate
+        #[arg(long)]
+        interval_s: Option<f64>,
+    },
+    /// Size the magnetic Casimir throat and compare its binding energy with a photon
+    MagneticBudget {
+        /// Throat diameter in nanometres
+        #[arg(long, default_value_t = 1064.0)]
+        diameter_nm: f64,
+        /// Dimensionless gauge coupling in the MMP convention
+        #[arg(long, default_value_t = 0.3)]
+        coupling: f64,
+        /// Incident photon wavelength in nanometres
+        #[arg(long, default_value_t = 1064.0)]
+        wavelength_nm: f64,
+    },
     /// Test a prescribed mouth clock offset and exterior return path
     Chronology {
         #[command(flatten)]
@@ -76,6 +151,40 @@ fn execute() -> Result<(), String> {
     match Cli::parse().command {
         None => gui::launch(Config::default()),
         Some(Command::Gui { config }) => gui::launch(config),
+        Some(Command::QuantumBudget {
+            diameter_nm,
+            gap_nm,
+            interval_s,
+        }) => {
+            let budget = Budget::calculate(diameter_nm * 1e-9, gap_nm * 1e-9, interval_s)?;
+            println!("Ellis support energy (both ends)  {:.6e} J", budget.support_energy_j);
+            println!("Throat radial NEC                 {:.6e} J/m³", budget.throat_nec_j_m3);
+            println!("Ideal Casimir normal NEC          {:.6e} J/m³", budget.casimir_nec_j_m3);
+            println!("Formal stress-matching plate gap  {:.6e} m", budget.matching_gap_m);
+            if let Some(power) = budget.equivalent_power_w {
+                println!("Hypothetical energy budget rate   {power:.6e} W");
+            }
+            println!("{}", Budget::SCOPE);
+            Ok(())
+        }
+        Some(Command::MagneticBudget {
+            diameter_nm,
+            coupling,
+            wavelength_nm,
+        }) => {
+            let budget = MagneticBudget::calculate(diameter_nm * 1e-9, coupling, wavelength_nm * 1e-9)?;
+            println!("Magnetic flux number           {:.6e}", budget.flux_quanta);
+            println!("Pair reference rest energy     {:.6e} J", budget.pair_rest_energy_j);
+            println!("Throat binding energy          {:.6e} J", budget.binding_energy_j);
+            println!("Incident photon energy         {:.6e} J", budget.photon_energy_j);
+            println!("Interior light-travel time     {:.6e} s", budget.crossing_time_s);
+            println!(
+                "Wavelength at binding energy   {:.6e} m",
+                budget.binding_energy_wavelength_m()
+            );
+            println!("{}", MagneticBudget::SCOPE);
+            Ok(())
+        }
         Some(Command::Stability { config }) => {
             println!("{}", research::stability(&config.run()?)?);
             Ok(())
@@ -123,6 +232,106 @@ fn execute() -> Result<(), String> {
                 let file =
                     File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 replay::write_csv(&mut source, BufWriter::new(file)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        Some(Command::Particles {
+            config,
+            launches,
+            record,
+            duration,
+            output_intervals,
+            tolerance,
+            hypothesis,
+        }) => {
+            let launches = if let Some(path) = launches {
+                let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                if file.metadata().map_err(|e| e.to_string())?.len() > 1_048_576 {
+                    return Err("Launch list exceeds 1 MiB.".into());
+                }
+                serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())?
+            } else {
+                vec![particles::Launch::default()]
+            };
+            let experiment = particles::simulate(
+                config,
+                &launches,
+                particles::Integration {
+                    duration_in_r_over_c: duration,
+                    output_intervals,
+                    tolerance,
+                },
+                hypothesis,
+                &AtomicBool::new(false),
+                |_| {},
+            )?;
+            experiment.save(&record)?;
+            println!(
+                "Recorded {} trajectories · {}",
+                experiment.trajectories.len(),
+                experiment.time_convention
+            );
+            Ok(())
+        }
+        Some(Command::Collapse {
+            amplitude,
+            width,
+            extent,
+            intervals,
+            duration,
+            constraint_limit,
+            pulse_amplitude,
+            pulse_center,
+            pulse_width,
+            record,
+        }) => {
+            let pulse = pulse_amplitude.map(|amplitude| PositivePulse {
+                amplitude,
+                center: pulse_center,
+                width: pulse_width,
+            });
+            let result = evolution::solve_with_pulse(
+                InitialData {
+                    amplitude,
+                    width,
+                    extent,
+                    intervals,
+                },
+                Settings {
+                    duration,
+                    constraint_limit,
+                },
+                pulse,
+                &AtomicBool::new(false),
+                |_| {},
+            )?;
+            println!(
+                "{:?} at conformal t = {:.6e} r₀/c · {} trusted frames",
+                result.stop,
+                result.stop_time,
+                result.frames.len()
+            );
+            if let Some(frame) = result.frames.last() {
+                let center = frame.points[frame.points.len() / 2];
+                println!(
+                    "r(x=0) = {:.8e} r₀ · θ± = {:.6e}, {:.6e} /r₀ · max |H| = {:.4e} · max |M| = {:.4e}",
+                    center.radius,
+                    center.theta_plus,
+                    center.theta_minus,
+                    frame.max_hamiltonian,
+                    frame.max_momentum
+                );
+            }
+            if let Some(path) = record {
+                use std::io::Write;
+                let file =
+                    File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let mut writer = BufWriter::new(file);
+                serde_json::to_writer(&mut writer, &result).map_err(|e| e.to_string())?;
+                writer.flush().map_err(|e| e.to_string())?;
+            }
+            if result.stop != evolution::Stop::Completed {
+                return Err("Evolution ended before the requested interval. Inspect the stop reason and last accepted diagnostics.".into());
             }
             Ok(())
         }

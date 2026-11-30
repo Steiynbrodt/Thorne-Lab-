@@ -1,3 +1,4 @@
+use super::viewport::{Canvas, Scene};
 use super::{BLUE, GOLD};
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use std::{
@@ -128,12 +129,15 @@ enum Scaling {
 enum Viewport {
     #[default]
     Spatial,
+    ComparisonSpatial,
     Plot,
     Values,
 }
 
 pub struct Workspace {
     clock: Timeline,
+    canvas: Canvas,
+    detached: bool,
     last_update: Instant,
     primary: Option<Source>,
     secondary: Option<Source>,
@@ -159,6 +163,8 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             clock: Timeline::new(),
+            canvas: Canvas::default(),
+            detached: false,
             last_update: Instant::now(),
             primary: None,
             secondary: None,
@@ -183,8 +189,103 @@ impl Default for Workspace {
 }
 
 impl Workspace {
-    pub fn deactivate(&mut self) {
-        self.clock.playing = false;
+    pub fn keep_active(&mut self, main_view: bool) {
+        if !main_view && !self.detached {
+            self.clock.playing = false;
+        }
+    }
+
+    pub fn detach_toggle(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button(if self.detached {
+                "Close 3D window"
+            } else {
+                "Detach 3D view"
+            })
+            .clicked()
+        {
+            self.detached = !self.detached;
+        }
+    }
+
+    pub fn full_view(&mut self, ui: &mut egui::Ui, run: &Run, control_timeline: bool) {
+        if control_timeline && let Some(source) = &self.primary {
+            self.controls(ui, source.meta.samples);
+        }
+        let scene = match &mut self.primary {
+            None => Scene::Static(run),
+            Some(source) => {
+                let index = self.clock.selected;
+                let fraction = if self.interpolate && index + 1 < source.meta.samples {
+                    self.clock.fraction()
+                } else {
+                    0.0
+                };
+                let result = source.frame(index).and_then(|frame| {
+                    if fraction == 0.0 {
+                        return Ok(frame);
+                    }
+                    replay::interpolate(frame, source.frame(index + 1)?, fraction)
+                });
+                match result {
+                    Ok(current) => Scene::Expansion {
+                        current,
+                        initial: source.preview[0],
+                        extent: source.meta.extent_in_throat_radii,
+                        interpolated: fraction != 0.0,
+                    },
+                    Err(error) => {
+                        self.clock.playing = false;
+                        ui.colored_label(
+                            Color32::LIGHT_RED,
+                            format!("Invalid snapshot. Playback stopped. {error}"),
+                        );
+                        return;
+                    }
+                }
+            }
+        };
+        self.canvas.show(ui, scene);
+    }
+
+    pub fn window(&mut self, ctx: &egui::Context, run: &Run, control_timeline: bool) {
+        if !self.detached {
+            return;
+        }
+        let (id, builder) = (
+            egui::ViewportId::from_hash_of("thorne-lab-3d-window"),
+            egui::ViewportBuilder::default()
+                .with_title("Thorne Lab · 3D Viewport")
+                .with_inner_size([1000.0, 760.0]),
+        );
+        let mut open = true;
+        ctx.show_viewport_immediate(id, builder, |ctx, class| {
+            if class == egui::ViewportClass::Embedded {
+                egui::Window::new("Thorne Lab · 3D Viewport")
+                    .open(&mut open)
+                    .default_size([800.0, 600.0])
+                    .show(ctx, |ui| self.full_view(ui, run, control_timeline));
+            } else if ctx.input(|input| input.viewport().close_requested()) {
+                open = false;
+            } else {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let fullscreen =
+                        ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+                    if ui
+                        .button(if fullscreen {
+                            "Exit fullscreen"
+                        } else {
+                            "Fullscreen"
+                        })
+                        .clicked()
+                    {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                    }
+                    self.full_view(ui, run, control_timeline);
+                });
+            }
+        });
+        self.detached = open;
     }
 
     fn load(&mut self, ui: &egui::Ui, secondary: bool) {
@@ -206,7 +307,10 @@ impl Workspace {
         duration: &str,
         units: DisplayMode,
     ) {
-        ui.heading("Simulation Timeline");
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Simulation Timeline");
+            self.detach_toggle(ui);
+        });
         if let Some((secondary, job)) = &self.job
             && let Ok(result) = job.try_recv()
         {
@@ -226,7 +330,13 @@ impl Workspace {
             self.job = None;
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Use current expansion inputs").clicked() {
+            if ui
+                .add_enabled(
+                    self.job.is_none(),
+                    egui::Button::new("Use current expansion inputs"),
+                )
+                .clicked()
+            {
                 let generated = hubble
                     .trim()
                     .parse()
@@ -318,7 +428,11 @@ impl Workspace {
             }
         };
         let descriptor = if fraction == 0.0 {
-            format!("Recorded sample {} / {count}", self.clock.selected + 1)
+            let kind = match &primary.frames {
+                Frames::Live(_) => "Calculated sample",
+                Frames::Disk(_) => "Recorded sample",
+            };
+            format!("{kind} {} / {count}", self.clock.selected + 1)
         } else {
             format!(
                 "Analytical visualization frame between samples {} and {}",
@@ -414,12 +528,15 @@ impl Workspace {
         let primary = self.primary.as_ref().unwrap();
         let draw = |ui: &mut egui::Ui, view| match view {
             Viewport::Spatial => {
+                ui.label("Run A");
                 self.spatial_view(
                     ui,
                     current,
                     primary.meta.extent_in_throat_radii,
                     primary.preview[0],
                 );
+            }
+            Viewport::ComparisonSpatial => {
                 if let (Some(other), Some(frame)) = (&self.secondary, second) {
                     ui.label(format!(
                         "Run B · nearest recorded sample {:.6e} s · Δt {:+.3e} s",
@@ -432,9 +549,13 @@ impl Workspace {
                         other.meta.extent_in_throat_radii,
                         other.preview[0],
                     );
+                } else {
+                    ui.label(
+                        "Align a second recording and select a timestamp inside its interval.",
+                    );
                 }
             }
-            Viewport::Plot => self.plot(ui, primary, current),
+            Viewport::Plot => self.plot(ui, primary, current, units),
             Viewport::Values => {
                 inspect(ui, current, units);
                 if let Some(frame) = second {
@@ -563,13 +684,21 @@ impl Workspace {
         });
     }
 
-    fn plot(&self, ui: &mut egui::Ui, source: &Source, current: Snapshot) {
+    fn plot(&self, ui: &mut egui::Ui, source: &Source, current: Snapshot, units: DisplayMode) {
         let metric = self.metric;
-        let unit = metric.unit();
-        let transform = |y: f64| match self.scaling {
-            Scaling::Linear => y,
-            Scaling::LogMagnitude => y.abs().log10(),
-            Scaling::SignedLog => y.signum() * y.abs().ln_1p() / std::f64::consts::LN_10,
+        let ru = units == DisplayMode::Redneck && metric == Metric::Density;
+        let unit = if ru { "RU/m³" } else { metric.unit() };
+        let transform = |y: f64| {
+            let y = if ru {
+                y / thorne_lab::units::JOULES_PER_RU
+            } else {
+                y
+            };
+            match self.scaling {
+                Scaling::Linear => y,
+                Scaling::LogMagnitude => y.abs().log10(),
+                Scaling::SignedLog => y.signum() * y.abs().ln_1p() / std::f64::consts::LN_10,
+            }
         };
         let series = |frames: &[Snapshot]| {
             frames
@@ -618,7 +747,14 @@ impl Workspace {
                 Scaling::SignedLog => format!("sign(value) log₁₀(1 + |value| / 1 {unit})"),
             }
         ));
-        super::chart_marked(
+        if ru {
+            let (_, explanation) =
+                Quantity::EnergyDensity.present(metric.frame_value(current), units);
+            ui.label("Current density · original SI and RU reference")
+                .on_hover_text(explanation);
+        }
+        let markers: Vec<_> = source.meta.events.iter().map(|event| event.time).collect();
+        super::chart_with_events(
             ui,
             ("Cosmic time t [s]", replay::TIME_CONVENTION),
             (
@@ -627,6 +763,7 @@ impl Workspace {
             ),
             &curves,
             Some(current.time),
+            &markers,
         );
     }
 
@@ -723,12 +860,14 @@ impl Workspace {
 fn viewport_choice(ui: &mut egui::Ui, label: &str, value: &mut Viewport) {
     egui::ComboBox::from_label(label)
         .selected_text(match value {
-            Viewport::Spatial => "3D embedding",
+            Viewport::Spatial => "Run A embedding",
+            Viewport::ComparisonSpatial => "Run B embedding",
             Viewport::Plot => "Time series",
             Viewport::Values => "Scientific inspection",
         })
         .show_ui(ui, |ui| {
-            ui.selectable_value(value, Viewport::Spatial, "3D embedding");
+            ui.selectable_value(value, Viewport::Spatial, "Run A embedding");
+            ui.selectable_value(value, Viewport::ComparisonSpatial, "Run B embedding");
             ui.selectable_value(value, Viewport::Plot, "Time series");
             ui.selectable_value(value, Viewport::Values, "Scientific inspection");
         });
@@ -745,4 +884,70 @@ fn inspect(ui: &mut egui::Ui, frame: Snapshot, units: DisplayMode) {
         }
     }
     ui.label(format!("Hubble rate   {} s⁻¹", units.number(frame.hubble)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use thorne_lab::Config;
+
+    #[test]
+    fn populated_geometry_and_plot_use_the_selected_snapshot() {
+        let run = Config::default().run().unwrap();
+        let (meta, frames) = replay::generate(
+            &run,
+            Evolution {
+                hubble: 0.01,
+                duration: 100.0,
+            },
+        )
+        .unwrap();
+        let selected = frames[137];
+        let source = Source {
+            meta,
+            preview: frames.clone(),
+            frames: Frames::Live(frames),
+        };
+        let mut view = Workspace {
+            primary: Some(source),
+            ..Workspace::default()
+        };
+        view.clock.seek(137, 257);
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                view.show(ui, &run, "0.01", "100", DisplayMode::Si)
+            });
+        });
+        assert!(output.shapes.len() > 50);
+        assert_eq!(
+            view.primary
+                .as_mut()
+                .unwrap()
+                .frame(view.clock.selected)
+                .unwrap(),
+            selected
+        );
+    }
+    #[test]
+    fn full_tab_and_embedded_detached_window_render_the_same_static_scene() {
+        let run = Config::default().run().unwrap();
+        let mut view = Workspace {
+            detached: true,
+            ..Workspace::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        // egui does a first-pass sizing layout for new windows.
+        let mut output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| view.full_view(ui, &run, true));
+            view.window(ctx, &run, false);
+        });
+        output.append(ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| view.full_view(ui, &run, true));
+            view.window(ctx, &run, false);
+        }));
+        assert!(output.shapes.len() > 200);
+        assert!(view.detached && view.primary.is_none());
+    }
 }
