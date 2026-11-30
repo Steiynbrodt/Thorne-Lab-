@@ -38,6 +38,7 @@ pub enum Scene<'a> {
         frame: &'a Frame,
         initial: &'a Frame,
         radius_m: f64,
+        ray_x: Option<f64>,
     },
     Linear {
         run: &'a Run,
@@ -64,6 +65,7 @@ impl Scene<'_> {
                 frame,
                 initial: start,
                 radius_m,
+                ..
             } => {
                 let frame = if initial { start } else { frame };
                 frame
@@ -133,6 +135,7 @@ impl Scene<'_> {
                 frame,
                 initial: start,
                 radius_m,
+                ..
             } => {
                 let frame = if initial { start } else { frame };
                 let index = frame.points.partition_point(|point| point.x < x);
@@ -353,8 +356,13 @@ impl Canvas {
                 ));
             }
         }
-        if let Scene::Radial { x, .. } = &scene {
-            painter.circle_filled(project(*x, 0.0), 5.0, Color32::WHITE);
+        let ray_x = match &scene {
+            Scene::Radial { x, .. } => Some(*x),
+            Scene::Collapse { ray_x, .. } => *ray_x,
+            _ => None,
+        };
+        if let Some(x) = ray_x {
+            painter.circle_filled(project(x, 0.0), 5.0, Color32::WHITE);
         }
         let font = egui::FontId::monospace(11.0);
         let origin = rect.right_top() + egui::vec2(-38.0, 38.0);
@@ -537,6 +545,7 @@ mod tests {
             frame,
             initial,
             radius_m: 1.0,
+            ray_x: None,
         };
         assert_ne!(
             scene(initial).coordinates(0.0),

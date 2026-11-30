@@ -4,7 +4,7 @@ mod gui;
 use clap::{Parser, Subcommand};
 use std::{
     fs::File,
-    io::{self, BufWriter},
+    io::{self, BufWriter, Write},
     path::PathBuf,
     process::ExitCode,
     sync::atomic::AtomicBool,
@@ -12,8 +12,9 @@ use std::{
 use thorne_lab::{
     Config,
     collapse::{
-        InitialData,
-        evolution::{self, PositivePulse, PulseMode, Settings},
+        InitialData, InitialProfile,
+        evolution::{self, BoundaryTreatment, Numerics, PositivePulse, PulseMode, Settings, SpatialOrder},
+        comparison, null_signal,
     },
     particles, quantum_budget::{Budget, MagneticBudget}, replay,
     research::{self, Chronology, Evolution},
@@ -108,8 +109,20 @@ enum Command {
         #[arg(long)]
         pulse_amplitude: Option<f64>,
         /// Initial scalar gradient energy or kinetic energy
-        #[arg(long, value_enum, default_value_t = PulseMode::Gradient, requires_if("kinetic", "pulse_amplitude"))]
+        #[arg(long, value_enum, default_value_t = PulseMode::Gradient, requires_if("kinetic", "pulse_amplitude"), requires_if("incoming", "pulse_amplitude"))]
         pulse_mode: PulseMode,
+        /// Interior spatial differencing order
+        #[arg(long, value_enum, default_value_t = SpatialOrder::Second)]
+        spatial_order: SpatialOrder,
+        /// Compact radius perturbation or published centered Gaussian in log radius
+        #[arg(long, value_enum, default_value_t = InitialProfile::Compact)]
+        profile: InitialProfile,
+        /// Number of intervals between saved slices
+        #[arg(long, default_value_t = 64)]
+        output_intervals: usize,
+        /// Fixed endpoints or a local outgoing approximation
+        #[arg(long, value_enum, default_value_t = BoundaryTreatment::Fixed)]
+        boundary: BoundaryTreatment,
         /// Run a matched no-pulse baseline for the outcome report
         #[arg(long, requires = "pulse_amplitude")]
         compare_control: bool,
@@ -120,6 +133,41 @@ enum Command {
         /// Write the dimensionless pilot state as JSON
         #[arg(long)]
         record: Option<PathBuf>,
+        /// Save full restart state and pause at the requested output frame
+        #[arg(long, requires = "checkpoint_frame", conflicts_with_all = ["record", "compare_control"])]
+        checkpoint: Option<PathBuf>,
+        #[arg(long, requires = "checkpoint")]
+        checkpoint_frame: Option<usize>,
+    },
+    /// Resume the original evolution schedule from a saved full-grid state
+    CollapseResume {
+        checkpoint: PathBuf,
+        #[arg(long)]
+        record: PathBuf,
+    },
+    /// Trace radial test light through a recorded spherical evolution and write CSV
+    CollapseTrace {
+        recording: PathBuf,
+        #[arg(long, allow_negative_numbers = true, default_value_t = -1.0)]
+        emitter: f64,
+        #[arg(long, allow_negative_numbers = true, default_value_t = 1.0)]
+        receiver: f64,
+        #[arg(long, default_value_t = 0.0)]
+        launch: f64,
+    },
+    /// Export minimum radius, local mass and marginal spheres at each accepted time
+    CollapseDiagnostics {
+        recording: PathBuf,
+        #[arg(long, default_value_t = 0.0001)]
+        sign_tolerance: f64,
+    },
+    /// Compare three matching recordings over a common spatial window
+    CollapseCompare {
+        coarse: PathBuf,
+        medium: PathBuf,
+        fine: PathBuf,
+        #[arg(long, default_value_t = 3.0)]
+        half_width: f64,
     },
     /// Sweep localized scalar disturbances against grid-matched controls and emit CSV
     CollapseSweep(collapse_sweep::Sweep),
@@ -161,6 +209,65 @@ fn execute() -> Result<(), String> {
         None => gui::launch(Config::default()),
         Some(Command::Gui { config }) => gui::launch(config),
         Some(Command::CollapseSweep(sweep)) => sweep.run(),
+        Some(Command::CollapseResume { checkpoint, record }) => {
+            let result = evolution::Checkpoint::open(&checkpoint)?.resume(&AtomicBool::new(false))?;
+            save_collapse_record(&result, &record)?;
+            println!("{:?} at conformal t = {:.6e} r₀/c · {} trusted frames", result.stop, result.stop_time, result.frames.len());
+            if result.stop == evolution::Stop::Completed { Ok(()) } else { Err("Resumed evolution stopped early. Inspect the saved recording.".into()) }
+        }
+        Some(Command::CollapseDiagnostics { recording, sign_tolerance }) => {
+            if !sign_tolerance.is_finite() || sign_tolerance <= 0.0 {
+                return Err("Expansion sign tolerance must be positive and finite.".into());
+            }
+            let run = null_signal::read_record(&recording)?;
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(out, "time_r0_over_c,diagnostic,x_r0,areal_radius_r0,misner_sharp_mass_r0")
+                .map_err(|error| error.to_string())?;
+            for frame in &run.frames {
+                if let Some(point) = frame.minimum() {
+                    let mass = null_signal::misner_sharp_mass(point.radius, point.theta_plus, point.theta_minus);
+                    writeln!(out, "{:.12e},minimum,{:.12e},{:.12e},{mass:.12e}", frame.time, point.x, point.radius)
+                        .map_err(|error| error.to_string())?;
+                }
+                for (x, radius) in frame.marginal_future_radii(sign_tolerance) {
+                    writeln!(out, "{:.12e},future marginal candidate,{x:.12e},{radius:.12e},{:.12e}", frame.time, radius / 2.0)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            out.flush().map_err(|error| error.to_string())
+        }
+        Some(Command::CollapseCompare { coarse, medium, fine, half_width }) => {
+            let coarse = null_signal::read_record(&coarse)?;
+            let medium = null_signal::read_record(&medium)?;
+            let fine = null_signal::read_record(&fine)?;
+            let rows = comparison::compare([&coarse, &medium, &fine], half_width)?;
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(out, "time_r0_over_c,rmin_coarse,rmin_medium,rmin_fine,H_coarse,H_medium,H_fine,M_coarse,M_medium,M_fine,radius_coarse_medium_linf,radius_medium_fine_linf,radius_observed_order")
+                .map_err(|error| error.to_string())?;
+            for row in rows {
+                write!(out, "{:.12e}", row.time).map_err(|error| error.to_string())?;
+                for value in row.minimum_radius.into_iter().chain(row.hamiltonian).chain(row.momentum).chain(row.radius_difference) {
+                    write!(out, ",{value:.12e}").map_err(|error| error.to_string())?;
+                }
+                let order = row.radius_order.map_or_else(String::new, |value| format!("{value:.6}"));
+                writeln!(out, ",{order}").map_err(|error| error.to_string())?;
+            }
+            out.flush().map_err(|error| error.to_string())
+        }
+        Some(Command::CollapseTrace { recording, emitter, receiver, launch }) => {
+            let run = null_signal::read_record(&recording)?;
+            let trace = null_signal::trace(&run, emitter, receiver, launch)?;
+            eprintln!("{:?} · coordinate arrival target {:.8e} r₀/c", trace.reception, trace.expected_arrival);
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(out, "time_r0_over_c,x_r0,areal_radius_r0,theta_plus_inv_r0,theta_minus_inv_r0,misner_sharp_mass_r0,frequency_ratio")
+                .map_err(|error| error.to_string())?;
+            for sample in trace.samples {
+                writeln!(out, "{:.12e},{:.12e},{:.12e},{:.12e},{:.12e},{:.12e},{:.12e}",
+                    sample.time, sample.x, sample.areal_radius, sample.theta_plus, sample.theta_minus,
+                    sample.mass_aspect, sample.frequency_ratio).map_err(|error| error.to_string())?;
+            }
+            out.flush().map_err(|error| error.to_string())
+        }
         Some(Command::QuantumBudget {
             diameter_nm,
             gap_nm,
@@ -292,10 +399,16 @@ fn execute() -> Result<(), String> {
             constraint_limit,
             pulse_amplitude,
             pulse_mode,
+            spatial_order,
+            profile,
+            output_intervals,
+            boundary,
             compare_control,
             pulse_center,
             pulse_width,
             record,
+            checkpoint,
+            checkpoint_frame,
         }) => {
             let pulse = pulse_amplitude.map(|amplitude| PositivePulse {
                 amplitude,
@@ -305,11 +418,17 @@ fn execute() -> Result<(), String> {
             let data = InitialData { amplitude, width, extent, intervals };
             let settings = Settings { duration, constraint_limit };
             let cancelled = AtomicBool::new(false);
-            let result = evolution::solve_with_disturbance(
-                data, settings, pulse.map(|pulse| (pulse, pulse_mode)), &cancelled, |_| {},
+            let numerics = Numerics { spatial_order, initial_profile: profile, output_intervals, boundary };
+            if let Some((path, frame)) = checkpoint.zip(checkpoint_frame) {
+                evolution::Checkpoint::calculate(data, settings, pulse.map(|p| (p, pulse_mode)), numerics, frame, &cancelled)?.save(&path)?;
+                println!("Checkpoint saved at output frame {frame} · {}", path.display());
+                return Ok(());
+            }
+            let result = evolution::solve_configured(
+                data, settings, pulse.map(|pulse| (pulse, pulse_mode)), numerics, &cancelled, |_| {},
             )?;
             let control = compare_control
-                .then(|| evolution::solve(data, settings, &cancelled, |_| {}))
+                .then(|| evolution::solve_configured(data, settings, None, numerics, &cancelled, |_| {}))
                 .transpose()?;
             let assessment = result.assess(control.as_ref());
             println!(
@@ -341,12 +460,7 @@ fn execute() -> Result<(), String> {
                 );
             }
             if let Some(path) = record {
-                use std::io::Write;
-                let file =
-                    File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let mut writer = BufWriter::new(file);
-                serde_json::to_writer(&mut writer, &result).map_err(|e| e.to_string())?;
-                writer.flush().map_err(|e| e.to_string())?;
+                save_collapse_record(&result, &path)?;
             }
             if result.stop != evolution::Stop::Completed {
                 return Err("Evolution ended before the requested interval. Inspect the stop reason and last accepted diagnostics.".into());
@@ -373,6 +487,13 @@ fn execute() -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn save_collapse_record(result: &evolution::ResultSet, path: &std::path::Path) -> Result<(), String> {
+    let file = File::create_new(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer(&mut writer, result).map_err(|error| error.to_string())?;
+    writer.flush().map_err(|error| error.to_string())
 }
 
 fn main() -> ExitCode {

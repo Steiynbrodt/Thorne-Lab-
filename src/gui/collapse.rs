@@ -13,8 +13,12 @@ use std::{
 use thorne_lab::{
     C, G, Run,
     collapse::{
-        InitialData, Slice,
-        evolution::{self, PositivePulse, PulseMode, ResultSet, Settings},
+        InitialData, InitialProfile, Slice, comparison,
+        evolution::{
+            self, BoundaryTreatment, Numerics, PositivePulse, PulseMode, ResultSet, Settings,
+            SpatialOrder,
+        },
+        null_signal,
     },
     units::{DisplayMode, Quantity},
 };
@@ -23,6 +27,7 @@ pub struct Workspace {
     inputs: InitialData,
     result: Option<Result<Slice, String>>,
     radius_m: f64,
+    profile: InitialProfile,
     evolution: EvolutionView,
 }
 
@@ -37,6 +42,7 @@ impl Default for Workspace {
             },
             result: None,
             radius_m: 1.0,
+            profile: InitialProfile::Compact,
             evolution: EvolutionView::default(),
         }
     }
@@ -65,16 +71,22 @@ impl Workspace {
             );
             ui.add(
                 egui::DragValue::new(&mut self.inputs.intervals)
-                    .range(64..=8192)
+                    .range(64..=16384)
                     .prefix("Intervals "),
             );
+            ui.selectable_value(&mut self.profile, InitialProfile::Compact, "Compact");
+            ui.selectable_value(
+                &mut self.profile,
+                InitialProfile::GaussianLogRadius,
+                "Gaussian log radius",
+            );
             if ui.button("Construct initial slice").clicked() {
-                self.result = Some(self.inputs.solve());
+                self.result = Some(self.inputs.solve_profile(self.profile));
                 self.radius_m = run.config.radius;
             }
         });
         self.evolution
-            .show(ui, self.inputs, run.config.radius, units);
+            .show(ui, self.inputs, self.profile, run.config.radius, units);
         match &self.result {
             Some(Ok(slice)) => {
                 let center = &slice.points[slice.points.len() / 2];
@@ -163,6 +175,7 @@ struct ComparedRun {
     result: ResultSet,
     control: Option<ResultSet>,
     assessment: evolution::Assessment,
+    refinement: Option<Result<Vec<comparison::Row>, String>>,
 }
 
 struct Job {
@@ -177,6 +190,14 @@ struct EvolutionView {
     use_pulse: bool,
     pulse: PositivePulse,
     pulse_mode: PulseMode,
+    spatial_order: SpatialOrder,
+    output_intervals: usize,
+    boundary: BoundaryTreatment,
+    refinement: bool,
+    emitter: f64,
+    receiver: f64,
+    launch_time: f64,
+    signal: Option<Result<null_signal::Trace, String>>,
     job: Option<Job>,
     data: Option<(ComparedRun, f64)>,
     canvas: Canvas,
@@ -192,6 +213,14 @@ impl Default for EvolutionView {
             settings: Settings::default(),
             use_pulse: false,
             pulse_mode: PulseMode::Gradient,
+            spatial_order: SpatialOrder::Second,
+            output_intervals: 64,
+            boundary: BoundaryTreatment::Fixed,
+            refinement: false,
+            emitter: -1.0,
+            receiver: 1.0,
+            launch_time: 0.0,
+            signal: None,
             pulse: PositivePulse {
                 amplitude: 0.04,
                 center: -1.5,
@@ -226,6 +255,14 @@ impl Workspace {
         }
         let evolution = &mut self.evolution;
         let (compared, radius) = evolution.data.as_ref().unwrap();
+        signal_controls(
+            ui,
+            &compared.result,
+            &mut evolution.emitter,
+            &mut evolution.receiver,
+            &mut evolution.launch_time,
+            &mut evolution.signal,
+        );
         let control = compared.control.as_ref().filter(|control| {
             compared.assessment.paired && control.frames.len() >= compared.result.frames.len()
         });
@@ -254,13 +291,29 @@ impl Workspace {
                 frame,
                 initial,
                 radius_m: *radius,
+                ray_x: if evolution.viewport_control {
+                    None
+                } else {
+                    evolution
+                        .signal
+                        .as_ref()
+                        .and_then(|trace| trace.as_ref().ok())
+                        .and_then(|trace| signal_position(trace, frame.time))
+                },
             },
         );
     }
 }
 
 impl EvolutionView {
-    fn show(&mut self, ui: &mut egui::Ui, data: InitialData, radius_m: f64, units: DisplayMode) {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        data: InitialData,
+        profile: InitialProfile,
+        radius_m: f64,
+        units: DisplayMode,
+    ) {
         ui.separator();
         ui.heading("Coupled short-time evolution");
         if let Some(job) = &self.job
@@ -270,6 +323,7 @@ impl EvolutionView {
                 Ok(result) => {
                     self.data = Some((result, job.radius_m));
                     self.clock = thorne_lab::timeline::Timeline::new();
+                    self.signal = None;
                 }
                 Err(error) => self.status = error,
             }
@@ -281,7 +335,7 @@ impl EvolutionView {
         );
         if self.use_pulse {
             ui.horizontal(|ui| {
-                for mode in [PulseMode::Gradient, PulseMode::Kinetic] {
+                for mode in [PulseMode::Gradient, PulseMode::Kinetic, PulseMode::Incoming] {
                     ui.selectable_value(&mut self.pulse_mode, mode, mode.label());
                 }
             });
@@ -291,6 +345,9 @@ impl EvolutionView {
                 }
                 PulseMode::Kinetic => {
                     "Compact field velocity with zero initial field displacement."
+                }
+                PulseMode::Incoming => {
+                    "Starts on one side with its inward characteristic excited. Curvature can scatter it."
                 }
             });
             ui.label("The initial metric is reconstructed with the disturbance included.");
@@ -324,6 +381,32 @@ impl EvolutionView {
                     .speed(0.0001)
                     .prefix("Constraint limit "),
             );
+            ui.selectable_value(
+                &mut self.spatial_order,
+                SpatialOrder::Second,
+                "Second-order grid",
+            );
+            ui.selectable_value(
+                &mut self.spatial_order,
+                SpatialOrder::Fourth,
+                "Fourth-order grid",
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.output_intervals)
+                    .range(2..=512)
+                    .prefix("Output intervals "),
+            );
+            ui.selectable_value(
+                &mut self.boundary,
+                BoundaryTreatment::Fixed,
+                "Fixed boundary",
+            );
+            ui.selectable_value(
+                &mut self.boundary,
+                BoundaryTreatment::Outgoing,
+                "Approximate outgoing boundary",
+            );
+            ui.checkbox(&mut self.refinement, "Compare three grid resolutions");
             if ui
                 .add_enabled(
                     self.job.is_none(),
@@ -332,17 +415,25 @@ impl EvolutionView {
                 .clicked()
             {
                 let settings = self.settings;
+                let refinement = self.refinement;
                 let pulse = self.use_pulse.then_some((self.pulse, self.pulse_mode));
+                let numerics = Numerics {
+                    spatial_order: self.spatial_order,
+                    initial_profile: profile,
+                    output_intervals: self.output_intervals,
+                    boundary: self.boundary,
+                };
                 let (sender, receiver) = mpsc::channel();
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let count = Arc::new(AtomicUsize::new(0));
                 let (worker_cancel, worker_count) = (cancelled.clone(), count.clone());
                 let ctx = ui.ctx().clone();
                 thread::spawn(move || {
-                    let result = evolution::solve_with_disturbance(
+                    let result = evolution::solve_configured(
                         data,
                         settings,
                         pulse,
+                        numerics,
                         &worker_cancel,
                         |n| {
                             worker_count.store(n, Ordering::Relaxed);
@@ -353,18 +444,43 @@ impl EvolutionView {
                         let control = (pulse.is_some()
                             && result.stop != evolution::Stop::Cancelled)
                             .then(|| {
-                                evolution::solve(data, settings, &worker_cancel, |n| {
-                                    worker_count.store(65 + n, Ordering::Relaxed);
-                                    ctx.request_repaint();
-                                })
+                                evolution::solve_configured(
+                                    data,
+                                    settings,
+                                    None,
+                                    numerics,
+                                    &worker_cancel,
+                                    |n| {
+                                        worker_count.store(
+                                            numerics.output_intervals + 1 + n,
+                                            Ordering::Relaxed,
+                                        );
+                                        ctx.request_repaint();
+                                    },
+                                )
                             })
                             .transpose()?;
                         let assessment = result.assess(control.as_ref());
-                        Ok(ComparedRun {
-                            result,
-                            control,
-                            assessment,
-                        })
+                        let refinement = (refinement && !worker_cancel.load(Ordering::Relaxed)).then(|| {
+                            if !data.intervals.is_multiple_of(8) {
+                                return Err("Grid refinement requires the finest interval count to be divisible by 8.".into());
+                            }
+                            let (coarse, medium) = (
+                                evolution::solve_configured(
+                                    InitialData { intervals: data.intervals / 4, ..data },
+                                    settings, pulse, numerics, &worker_cancel, |_| {},
+                                )?,
+                                evolution::solve_configured(
+                                    InitialData { intervals: data.intervals / 2, ..data },
+                                    settings, pulse, numerics, &worker_cancel, |_| {},
+                                )?,
+                            );
+                            let half_width = [&coarse, &medium, &result].into_iter()
+                                .filter_map(|run| run.frames.first().and_then(|frame| frame.points.last()))
+                                .fold(3.0_f64, |width, point| width.min(point.x * 0.9));
+                            comparison::compare([&coarse, &medium, &result], half_width)
+                        });
+                        Ok(ComparedRun { result, control, assessment, refinement })
                     });
                     let _ = sender.send(result);
                     ctx.request_repaint();
@@ -415,6 +531,14 @@ impl EvolutionView {
             ui.label("No frames passed the requested constraint limit.");
             return;
         }
+        signal_controls(
+            ui,
+            result,
+            &mut self.emitter,
+            &mut self.receiver,
+            &mut self.launch_time,
+            &mut self.signal,
+        );
         show_playback(
             ui,
             &mut self.clock,
@@ -600,6 +724,9 @@ impl EvolutionView {
             ],
             Some(frame.time * radius_m / C),
         );
+        if let Some(refinement) = &compared.refinement {
+            show_refinement(ui, refinement, radius_m);
+        }
         ui.separator();
     }
 }
@@ -650,4 +777,123 @@ fn minimum_radius_series(result: &ResultSet, radius_m: f64) -> Vec<(f64, f64)> {
                 .map(|point| (frame.time * radius_m / C, point.radius * radius_m))
         })
         .collect()
+}
+
+fn signal_controls(
+    ui: &mut egui::Ui,
+    run: &ResultSet,
+    emitter: &mut f64,
+    receiver: &mut f64,
+    launch: &mut f64,
+    signal: &mut Option<Result<null_signal::Trace, String>>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::DragValue::new(emitter)
+                .speed(0.05)
+                .prefix("Emitter x [r₀] "),
+        );
+        ui.add(
+            egui::DragValue::new(receiver)
+                .speed(0.05)
+                .prefix("Receiver x [r₀] "),
+        );
+        ui.add(
+            egui::DragValue::new(launch)
+                .speed(0.01)
+                .prefix("Launch [r₀/c] "),
+        );
+        if ui.button("Trace radial light").clicked() {
+            *signal = Some(null_signal::trace(run, *emitter, *receiver, *launch));
+        }
+    });
+    match signal {
+        Some(Ok(trace)) => {
+            if let Some(last) = trace.samples.last() {
+                ui.label(format!(
+                    "{:?} · last sampled x={:.4} r₀ at t={:.4} r₀/c · local frequency ratio {:.6}",
+                    trace.reception, last.x, last.time, last.frequency_ratio
+                ));
+            }
+        }
+        Some(Err(error)) => {
+            ui.label(error.as_str());
+        }
+        None => {}
+    }
+}
+
+fn signal_position(trace: &null_signal::Trace, time: f64) -> Option<f64> {
+    let first = trace.samples.first()?;
+    let last = trace.samples.last()?;
+    (first.time..=last.time)
+        .contains(&time)
+        .then(|| first.x + (last.x - first.x).signum() * (time - first.time))
+}
+
+fn show_refinement(
+    ui: &mut egui::Ui,
+    result: &Result<Vec<comparison::Row>, String>,
+    radius_m: f64,
+) {
+    ui.collapsing("Three-resolution convergence", |ui| {
+        let rows = match result {
+            Ok(rows) => rows,
+            Err(error) => {
+                ui.label(error);
+                return;
+            }
+        };
+        let Some(last) = rows.last() else { return };
+        ui.label(format!(
+            "Last common time {:.6e} s · radius L∞ differences {:.3e} and {:.3e} r₀",
+            last.time * radius_m / C,
+            last.radius_difference[0],
+            last.radius_difference[1]
+        ));
+        if let Some(order) = last.radius_order {
+            ui.label(format!(
+                "Observed radius profile convergence order {order:.3}"
+            ));
+        }
+        let t = (
+            "Conformal time [s]",
+            "All curves use common accepted output times.",
+        );
+        for (label, measure) in [
+            (
+                "Hamiltonian residual",
+                (|row: &comparison::Row| row.hamiltonian) as fn(&comparison::Row) -> [f64; 3],
+            ),
+            ("Momentum residual", |row: &comparison::Row| row.momentum),
+            ("Minimum areal radius [m]", |row: &comparison::Row| {
+                row.minimum_radius
+            }),
+        ] {
+            let scale = if label.starts_with("Minimum") {
+                radius_m
+            } else {
+                1.0
+            };
+            let series = [("Coarse", BLUE), ("Medium", GOLD), ("Fine", GREEN)]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, color))| {
+                    (
+                        name,
+                        color,
+                        rows.iter()
+                            .map(|row| (row.time * radius_m / C, measure(row)[i] * scale))
+                            .collect(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            chart(
+                ui,
+                t,
+                (label, "Evaluated in the common interior window."),
+                &series,
+            );
+        }
+    });
 }
