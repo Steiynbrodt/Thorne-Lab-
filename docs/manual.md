@@ -99,3 +99,16 @@ Enable **Show hypothetical energy budget rate** to divide the absolute energy by
 cargo run -- quantum-budget --diameter-nm 1064 --gap-nm 100
 cargo run -- quantum-budget --diameter-nm 1064 --gap-nm 100 --interval-s 1
 ```
+
+### Localized collapse disturbances and viewport playback
+
+In **Collapse Laboratory**, enable the ordinary scalar disturbance and choose **Gradient** or **Kinetic**. Set the field amplitude, signed radial center, and half-width. The desktop runs a matched no-pulse control alongside a pulse experiment. The minimum-radius chart shows both runs and the report gives a finite-time radius classification, any local future-trapped candidate, and the solver stop reason.
+
+```sh
+cargo run -- collapse --amplitude 0 --pulse-mode kinetic --pulse-amplitude 0.0044 --pulse-center=-1.5 --pulse-width 0.9 --duration 2.5 --compare-control
+cargo run -- collapse-sweep --amplitudes 0.001,0.004 --widths 0.6,1.2 --centers=0,-1.5 --modes gradient,kinetic --intervals 256,512,1024 > disturbance-sweep.csv
+```
+
+The sweep CSV gives minimum radius and location, control-relative radius change, integrated scalar energy in the model's normalized units, and peak accepted Hamiltonian and momentum residuals at each resolution.
+
+In **3D Viewport**, select static geometry, expansion, radial passage, particle trajectories, collapse and scalar ripples, the linear stability mode, or the chronology sweep. Use Play or the source's time slider. Collapse draws the areal radius at each stored time and can color the surface by the ordinary scalar or its velocity to follow the disturbance. Its axial coordinate is schematic. The linear eigenmode is shown by color on fixed geometry, and the chronology sweep uses its time-dependent diagram.

@@ -6,7 +6,7 @@ use super::InitialData;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Settings {
     /// Dimensionless coordinate time t c/r₀.
     pub duration: f64,
@@ -25,7 +25,7 @@ impl Default for Settings {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct PositivePulse {
-    /// Dimensionless peak value of the ordinary scalar field.
+    /// Peak dimensionless field displacement or coordinate velocity, depending on mode.
     pub amplitude: f64,
     pub center: f64,
     pub width: f64,
@@ -44,6 +44,31 @@ impl PositivePulse {
         )
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum PulseMode {
+    #[default]
+    Gradient,
+    Kinetic,
+}
+
+impl PulseMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gradient => "Gradient",
+            Self::Kinetic => "Kinetic",
+        }
+    }
+
+    fn initial_fields(self, pulse: PositivePulse, x: f64) -> (f64, f64, f64) {
+        let (value, gradient) = pulse.field(x);
+        match self {
+            Self::Gradient => (value, gradient, 0.0),
+            Self::Kinetic => (0.0, 0.0, value),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub enum Stop {
     Completed,
@@ -60,11 +85,108 @@ pub struct ResultSet {
     pub data: InitialData,
     pub settings: Settings,
     pub positive_pulse: Option<PositivePulse>,
+    pub pulse_mode: Option<PulseMode>,
     pub dx: f64,
     pub courant_limit: f64,
     pub stop: Stop,
     pub stop_time: f64,
     pub frames: Vec<Frame>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadiusTrend {
+    NoResolvedChange,
+    TemporaryContraction,
+    PersistentContraction,
+    Expansion,
+    Unresolved,
+}
+
+pub struct Assessment {
+    pub radius_trend: RadiusTrend,
+    pub first_trapped_candidate_time: Option<f64>,
+    pub paired: bool,
+}
+
+impl ResultSet {
+    pub fn assess(&self, control: Option<&Self>) -> Assessment {
+        const RADIUS_FLOOR: f64 = 1e-5;
+        const EXPANSION_FLOOR: f64 = 1e-4;
+
+        let control = control.filter(|other| {
+            other.stop == Stop::Completed
+                && other.positive_pulse.is_none()
+                && self.data == other.data
+                && self.settings == other.settings
+                && self.frames.len() <= other.frames.len()
+                && self
+                    .frames
+                    .iter()
+                    .zip(&other.frames)
+                    .all(|(a, b)| a.time == b.time)
+        });
+        let Some(initial) = self.frames.first().and_then(Frame::minimum) else {
+            return Assessment {
+                radius_trend: RadiusTrend::Unresolved,
+                first_trapped_candidate_time: None,
+                paired: control.is_some(),
+            };
+        };
+
+        let mut changes = Vec::with_capacity(self.frames.len());
+        let mut first_trapped_candidate_time = None;
+        for (index, frame) in self.frames.iter().enumerate() {
+            let comparison = control.map(|run| &run.frames[index]);
+            let reference = comparison.and_then(Frame::minimum).unwrap_or(initial);
+            if let Some(minimum) = frame.minimum() {
+                changes.push(minimum.radius - reference.radius);
+            }
+            let noise = comparison.map_or(0.0, |baseline| {
+                baseline
+                    .points
+                    .iter()
+                    .map(trapping_strength)
+                    .fold(0.0_f64, f64::max)
+            });
+            let floor = EXPANSION_FLOOR.max(4.0 * noise);
+            if first_trapped_candidate_time.is_none()
+                && frame
+                    .points
+                    .windows(2)
+                    .any(|p| p.iter().all(|p| trapping_strength(p) > floor))
+            {
+                first_trapped_candidate_time = Some(frame.time);
+            }
+        }
+        let radius_trend = if self.stop != Stop::Completed || changes.len() < 3 {
+            RadiusTrend::Unresolved
+        } else {
+            let tail = &changes[changes.len() - 3..];
+            let contracted = changes.iter().any(|change| *change < -RADIUS_FLOOR);
+            if tail.iter().all(|change| *change < -RADIUS_FLOOR) {
+                RadiusTrend::PersistentContraction
+            } else if tail.iter().all(|change| *change > RADIUS_FLOOR) {
+                RadiusTrend::Expansion
+            } else if tail.iter().all(|change| change.abs() <= RADIUS_FLOOR) {
+                if contracted {
+                    RadiusTrend::TemporaryContraction
+                } else {
+                    RadiusTrend::NoResolvedChange
+                }
+            } else {
+                RadiusTrend::Unresolved
+            }
+        };
+        Assessment {
+            radius_trend,
+            first_trapped_candidate_time,
+            paired: control.is_some(),
+        }
+    }
+}
+
+fn trapping_strength(point: &Point) -> f64 {
+    -point.theta_plus.max(point.theta_minus)
 }
 
 #[derive(Serialize)]
@@ -76,6 +198,12 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn minimum(&self) -> Option<&Point> {
+        self.points
+            .iter()
+            .min_by(|a, b| a.radius.total_cmp(&b.radius))
+    }
+
     /// Integral over the displayed, causally buffered portion of the slice.
     /// The scale is c⁴r₀/(2G) joules; this is a slice diagnostic, not an ADM energy.
     pub fn positive_energy_integral(&self) -> f64 {
@@ -152,6 +280,23 @@ pub fn solve_with_pulse(
     cancelled: &AtomicBool,
     progress: impl Fn(usize),
 ) -> Result<ResultSet, String> {
+    solve_with_disturbance(
+        data,
+        settings,
+        pulse.map(|p| (p, PulseMode::Gradient)),
+        cancelled,
+        progress,
+    )
+}
+
+pub fn solve_with_disturbance(
+    data: InitialData,
+    settings: Settings,
+    disturbance: Option<(PositivePulse, PulseMode)>,
+    cancelled: &AtomicBool,
+    progress: impl Fn(usize),
+) -> Result<ResultSet, String> {
+    let pulse = disturbance.map(|(pulse, _)| pulse);
     if !(64..=4096).contains(&data.intervals) {
         return Err("Evolution requires 64–4096 spatial intervals.".into());
     }
@@ -180,20 +325,14 @@ pub fn solve_with_pulse(
         .points
         .iter()
         .map(|p| {
-            [
-                p.radius,
-                0.0,
-                p.scalar,
-                0.0,
-                0.0,
-                0.0,
-                pulse.map_or(0.0, |pulse| pulse.field(p.x).0),
-                0.0,
-            ]
+            let (field, _, field_t) = disturbance.map_or((0.0, 0.0, 0.0), |(pulse, mode)| {
+                mode.initial_fields(pulse, p.x)
+            });
+            [p.radius, 0.0, p.scalar, 0.0, 0.0, 0.0, field, field_t]
         })
         .collect();
-    if let Some(pulse) = pulse.filter(|p| p.amplitude != 0.0) {
-        reconstruct_metric(data, pulse, dx, &mut state)?;
+    if let Some((pulse, mode)) = disturbance.filter(|(pulse, _)| pulse.amplitude != 0.0) {
+        reconstruct_metric(data, pulse, mode, dx, &mut state)?;
     }
     let mut temporary = vec![[0.0; 8]; state.len()];
     let mut stages = std::array::from_fn(|_| vec![[0.0; 8]; state.len()]);
@@ -204,6 +343,7 @@ pub fn solve_with_pulse(
         data,
         settings,
         positive_pulse: pulse,
+        pulse_mode: disturbance.map(|(_, mode)| mode),
         dx,
         courant_limit: CFL,
         stop: Stop::Completed,
@@ -268,16 +408,18 @@ pub fn solve_with_pulse(
 fn reconstruct_metric(
     data: InitialData,
     pulse: PositivePulse,
+    mode: PulseMode,
     dx: f64,
     state: &mut [Cell],
 ) -> Result<(), String> {
     let center = state.len() / 2;
     let rhs = |x: f64, [r, dr]: [f64; 2]| -> Result<[f64; 2], String> {
         let (_, _, ricci) = data.fields(x)?;
-        let ordinary_gradient = pulse.field(x).1;
+        let (_, gradient, velocity) = mode.initial_fields(pulse, x);
+        let ordinary_energy = gradient.powi(2) + velocity.powi(2);
         Ok([
             dr,
-            (1.0 - dr.powi(2)) / (2.0 * r) + r / 2.0 * (-ricci / 2.0 - ordinary_gradient.powi(2)),
+            (1.0 - dr.powi(2)) / (2.0 * r) + r / 2.0 * (-ricci / 2.0 - ordinary_energy),
         ])
     };
     for direction in [-1.0, 1.0] {
@@ -527,6 +669,91 @@ mod tests {
                 .any(|p| p.ordinary_scalar_t.abs() > 1e-5)
         );
     }
+    #[test]
+    fn kinetic_disturbance_is_localized_and_preserves_the_initial_momentum_constraint() {
+        let pulse = PositivePulse {
+            amplitude: 0.02,
+            center: 1.5,
+            width: 0.9,
+        };
+        let calculate = |intervals| {
+            solve_with_disturbance(
+                InitialData {
+                    amplitude: 0.0,
+                    intervals,
+                    extent: 8.0,
+                    width: 2.0,
+                },
+                Settings::default(),
+                Some((pulse, PulseMode::Kinetic)),
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap()
+        };
+        let coarse = calculate(512);
+        let fine = calculate(1024);
+        let initial = &fine.frames[0];
+        assert_eq!(fine.stop, Stop::Completed);
+        assert!(initial.positive_energy_integral() > 0.0);
+        assert_eq!(initial.max_momentum, 0.0);
+        assert!(coarse.frames[0].max_hamiltonian > 3.5 * initial.max_hamiltonian);
+        assert!(initial.points.iter().all(|point| {
+            point.ordinary_scalar == 0.0
+                && ((point.x - pulse.center).abs() < pulse.width || point.ordinary_scalar_t == 0.0)
+        }));
+        assert!(
+            fine.frames
+                .last()
+                .unwrap()
+                .points
+                .iter()
+                .any(|point| point.ordinary_scalar != 0.0)
+        );
+    }
+
+    #[test]
+    fn assessment_distinguishes_radius_history_from_trapping_and_solver_stop() {
+        let control = run(0.0, 512);
+        let mut experiment = run(0.0, 512);
+        for point in &mut experiment.frames[10].points {
+            point.radius -= 1e-3;
+        }
+        let length = experiment.frames.len();
+        let initial = experiment.assess(Some(&control));
+        assert!(initial.paired);
+        assert_eq!(initial.radius_trend, RadiusTrend::TemporaryContraction);
+        assert_eq!(initial.first_trapped_candidate_time, None);
+        for frame in &mut experiment.frames[length - 3..] {
+            for point in &mut frame.points {
+                point.radius -= 1e-3;
+            }
+        }
+        let frame = &mut experiment.frames[10];
+        for point in &mut frame.points[..2] {
+            point.theta_plus = -1.0;
+            point.theta_minus = -1.0;
+        }
+        let trapped_time = frame.time;
+        let final_state = experiment.assess(Some(&control));
+        assert_eq!(final_state.radius_trend, RadiusTrend::PersistentContraction);
+        assert_eq!(final_state.first_trapped_candidate_time, Some(trapped_time));
+        for frame in &mut experiment.frames[length - 3..] {
+            for point in &mut frame.points {
+                point.radius += 2e-3;
+            }
+        }
+        assert_eq!(
+            experiment.assess(Some(&control)).radius_trend,
+            RadiusTrend::Expansion
+        );
+        experiment.stop = Stop::CoordinateOrNumericalBreakdown;
+        assert_eq!(
+            experiment.assess(Some(&control)).radius_trend,
+            RadiusTrend::Unresolved
+        );
+    }
+
     #[test]
     fn moving_the_fixed_boundary_keeps_central_results_consistent() {
         let nominal = run(0.005, 512);

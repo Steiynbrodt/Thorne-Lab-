@@ -55,6 +55,19 @@ enum View {
     QuantumBudget,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum ViewportSource {
+    #[default]
+    Geometry,
+    Expansion,
+    Radial,
+    Particles,
+    Collapse,
+    LinearMode,
+    Chronology,
+}
+
+
 struct Lab {
     fields: [String; 6],
     display: DisplayMode,
@@ -67,6 +80,9 @@ struct Lab {
     run: Run,
     summary: String,
     view: View,
+    viewport_source: ViewportSource,
+    radial_viewport: viewport::RadialPlayback,
+    static_viewport: viewport::Canvas,
     export_path: String,
     status: String,
     profile: profile::Inspector,
@@ -107,6 +123,9 @@ impl Lab {
             summary: run.summary(),
             run,
             view: View::Embedding,
+            viewport_source: ViewportSource::default(),
+            radial_viewport: viewport::RadialPlayback::default(),
+            static_viewport: viewport::Canvas::default(),
             export_path: "thorne-profile.csv".into(),
             status: String::new(),
             profile,
@@ -191,6 +210,48 @@ impl Lab {
         }
     }
 
+    fn show_viewport(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (source, label) in [
+                (ViewportSource::Geometry, "Static geometry"),
+                (ViewportSource::Expansion, "Expansion"),
+                (ViewportSource::Radial, "Radial passage"),
+                (ViewportSource::Particles, "Particle trajectories"),
+                (ViewportSource::Collapse, "Collapse and scalar ripples"),
+                (ViewportSource::LinearMode, "Linear stability mode"),
+                (ViewportSource::Chronology, "Chronology sweep"),
+            ] {
+                ui.selectable_value(&mut self.viewport_source, source, label);
+            }
+        });
+        self.timeline.keep_active(self.viewport_source == ViewportSource::Expansion);
+        if self.viewport_source != ViewportSource::Radial { self.radial_viewport.pause(); }
+        if self.viewport_source != ViewportSource::Particles { self.particles.deactivate(); }
+        if self.viewport_source != ViewportSource::Collapse { self.collapse.pause(); }
+        if self.viewport_source != ViewportSource::LinearMode { self.mode.pause(); }
+        if self.viewport_source != ViewportSource::Chronology { self.conjecture.pause(); }
+        match self.viewport_source {
+            ViewportSource::Geometry => self.static_viewport.show(ui, viewport::Scene::Static(&self.run)),
+            ViewportSource::Expansion => {
+                self.timeline.detach_toggle(ui);
+                self.timeline.source_controls(ui, &self.run, &self.hubble, &self.duration);
+                self.timeline.full_view(ui, &self.run, true);
+            }
+            ViewportSource::Radial => self.radial_viewport.show(ui, &self.run),
+            ViewportSource::Collapse => self.collapse.viewport(ui, &self.run, self.display),
+            ViewportSource::LinearMode => self.mode.viewport(ui, &self.run),
+            ViewportSource::Particles | ViewportSource::Chronology => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.viewport_source == ViewportSource::Particles {
+                        self.particles.show(ui, self.run.config);
+                    } else {
+                        self.conjecture.show(ui, &self.run, self.display);
+                    }
+                });
+            }
+        }
+    }
+
     fn profiles(&mut self, ui: &mut egui::Ui) {
         let points = &self.run.points;
         let series_limited = |sample: fn(&thorne_lab::Point) -> (f64, f64)| {
@@ -207,7 +268,7 @@ impl Lab {
                 .collect::<Vec<_>>()
         };
         match self.view {
-            View::Viewport => self.timeline.full_view(ui, &self.run, true),
+            View::Viewport => self.show_viewport(ui),
             View::QuantumBudget => self.quantum_budget.show(ui, self.display),
             View::Conjecture => self.conjecture.show(ui, &self.run, self.display),
             View::Collapse => self.collapse.show(ui, &self.run, self.display),
@@ -459,12 +520,12 @@ impl eframe::App for Lab {
                 }
             });
             ui.separator();
-            self.timeline.keep_active(matches!(self.view, View::Timeline | View::Viewport));
             if self.view == View::Viewport {
-                self.timeline.detach_toggle(ui);
-                self.timeline.full_view(ui, &self.run, true);
+                self.show_viewport(ui);
                 return;
             }
+            self.timeline.keep_active(self.view == View::Timeline);
+            self.radial_viewport.pause();
             if self.view != View::Particles { self.particles.deactivate(); }
             if self.view != View::Stability { self.mode.pause(); }
             if self.view != View::Collapse { self.collapse.pause(); }
@@ -491,7 +552,8 @@ impl eframe::App for Lab {
         self.timeline.window(
             ctx,
             &self.run,
-            !matches!(self.view, View::Timeline | View::Viewport),
+            self.view != View::Timeline
+                && !(self.view == View::Viewport && self.viewport_source == ViewportSource::Expansion),
         );
     }
 }
@@ -695,4 +757,21 @@ mod tests {
             assert!(!output.shapes.is_empty());
         }
     }
+    #[test]
+    fn viewport_sources_render_with_default_inputs() {
+        let mut lab = Lab::new(Config::default().run().unwrap());
+        let ctx = egui::Context::default();
+        for source in [
+            ViewportSource::Geometry, ViewportSource::Expansion, ViewportSource::Radial,
+            ViewportSource::Particles, ViewportSource::Collapse, ViewportSource::LinearMode,
+            ViewportSource::Chronology,
+        ] {
+            lab.viewport_source = source;
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| lab.show_viewport(ui));
+            });
+            assert!(!output.shapes.is_empty());
+        }
+    }
+
 }

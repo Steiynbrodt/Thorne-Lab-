@@ -1,0 +1,4 @@
+throat_diameter_nm,wavelength_nm,electromagnetic_multipole,boundary_distance_in_throat_radii,transmitted_power_fraction,reflected_power_fraction
+1064,1064,1,20,0.9999769693,2.303582147e-5
+1064,1064,1,40,0.9999754098,2.460043192e-5
+1064,1064,1,80,0.9999750176,2.500288399e-5

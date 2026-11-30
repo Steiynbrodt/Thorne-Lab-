@@ -1,3 +1,4 @@
+mod collapse_sweep;
 mod gui;
 
 use clap::{Parser, Subcommand};
@@ -12,7 +13,7 @@ use thorne_lab::{
     Config,
     collapse::{
         InitialData,
-        evolution::{self, PositivePulse, Settings},
+        evolution::{self, PositivePulse, PulseMode, Settings},
     },
     particles, quantum_budget::{Budget, MagneticBudget}, replay,
     research::{self, Chronology, Evolution},
@@ -106,6 +107,12 @@ enum Command {
         constraint_limit: f64,
         #[arg(long)]
         pulse_amplitude: Option<f64>,
+        /// Initial scalar gradient energy or kinetic energy
+        #[arg(long, value_enum, default_value_t = PulseMode::Gradient, requires_if("kinetic", "pulse_amplitude"))]
+        pulse_mode: PulseMode,
+        /// Run a matched no-pulse baseline for the outcome report
+        #[arg(long, requires = "pulse_amplitude")]
+        compare_control: bool,
         #[arg(long, default_value_t = -2.0, allow_negative_numbers = true)]
         pulse_center: f64,
         #[arg(long, default_value_t = 0.9)]
@@ -114,6 +121,8 @@ enum Command {
         #[arg(long)]
         record: Option<PathBuf>,
     },
+    /// Sweep localized scalar disturbances against grid-matched controls and emit CSV
+    CollapseSweep(collapse_sweep::Sweep),
     /// Estimate Ellis support energy and compare with ideal quantum Casimir stress
     QuantumBudget {
         /// Throat diameter in nanometres
@@ -151,6 +160,7 @@ fn execute() -> Result<(), String> {
     match Cli::parse().command {
         None => gui::launch(Config::default()),
         Some(Command::Gui { config }) => gui::launch(config),
+        Some(Command::CollapseSweep(sweep)) => sweep.run(),
         Some(Command::QuantumBudget {
             diameter_nm,
             gap_nm,
@@ -281,6 +291,8 @@ fn execute() -> Result<(), String> {
             duration,
             constraint_limit,
             pulse_amplitude,
+            pulse_mode,
+            compare_control,
             pulse_center,
             pulse_width,
             record,
@@ -290,21 +302,24 @@ fn execute() -> Result<(), String> {
                 center: pulse_center,
                 width: pulse_width,
             });
-            let result = evolution::solve_with_pulse(
-                InitialData {
-                    amplitude,
-                    width,
-                    extent,
-                    intervals,
-                },
-                Settings {
-                    duration,
-                    constraint_limit,
-                },
-                pulse,
-                &AtomicBool::new(false),
-                |_| {},
+            let data = InitialData { amplitude, width, extent, intervals };
+            let settings = Settings { duration, constraint_limit };
+            let cancelled = AtomicBool::new(false);
+            let result = evolution::solve_with_disturbance(
+                data, settings, pulse.map(|pulse| (pulse, pulse_mode)), &cancelled, |_| {},
             )?;
+            let control = compare_control
+                .then(|| evolution::solve(data, settings, &cancelled, |_| {}))
+                .transpose()?;
+            let assessment = result.assess(control.as_ref());
+            println!(
+                "Radius trend {:?} · reference {}",
+                assessment.radius_trend,
+                if assessment.paired { "matched control" } else { "initial slice" },
+            );
+            if let Some(time) = assessment.first_trapped_candidate_time {
+                println!("Future-trapped surface candidate at t = {time:.6e} r₀/c · check refinement");
+            }
             println!(
                 "{:?} at conformal t = {:.6e} r₀/c · {} trusted frames",
                 result.stop,
@@ -313,6 +328,9 @@ fn execute() -> Result<(), String> {
             );
             if let Some(frame) = result.frames.last() {
                 let center = frame.points[frame.points.len() / 2];
+                if let Some(minimum) = frame.minimum() {
+                    println!("Minimum sampled areal radius {:.8e} r₀ at x = {:.6e} r₀", minimum.radius, minimum.x);
+                }
                 println!(
                     "r(x=0) = {:.8e} r₀ · θ± = {:.6e}, {:.6e} /r₀ · max |H| = {:.4e} · max |M| = {:.4e}",
                     center.radius,

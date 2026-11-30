@@ -1,3 +1,4 @@
+use super::viewport::{Canvas, Scene};
 use super::{BLUE, GOLD, GREEN, chart};
 use eframe::egui;
 use std::{
@@ -13,7 +14,7 @@ use thorne_lab::{
     C, G, Run,
     collapse::{
         InitialData, Slice,
-        evolution::{self, PositivePulse, ResultSet, Settings},
+        evolution::{self, PositivePulse, PulseMode, ResultSet, Settings},
     },
     units::{DisplayMode, Quantity},
 };
@@ -158,8 +159,14 @@ impl Workspace {
     }
 }
 
+struct ComparedRun {
+    result: ResultSet,
+    control: Option<ResultSet>,
+    assessment: evolution::Assessment,
+}
+
 struct Job {
-    receiver: Receiver<Result<ResultSet, String>>,
+    receiver: Receiver<Result<ComparedRun, String>>,
     cancelled: Arc<AtomicBool>,
     count: Arc<AtomicUsize>,
     radius_m: f64,
@@ -169,8 +176,11 @@ struct EvolutionView {
     settings: Settings,
     use_pulse: bool,
     pulse: PositivePulse,
+    pulse_mode: PulseMode,
     job: Option<Job>,
-    data: Option<(ResultSet, f64)>,
+    data: Option<(ComparedRun, f64)>,
+    canvas: Canvas,
+    viewport_control: bool,
     clock: thorne_lab::timeline::Timeline,
     wall: Instant,
     status: String,
@@ -181,6 +191,7 @@ impl Default for EvolutionView {
         Self {
             settings: Settings::default(),
             use_pulse: false,
+            pulse_mode: PulseMode::Gradient,
             pulse: PositivePulse {
                 amplitude: 0.04,
                 center: -1.5,
@@ -188,6 +199,8 @@ impl Default for EvolutionView {
             },
             job: None,
             data: None,
+            canvas: Canvas::default(),
+            viewport_control: false,
             clock: thorne_lab::timeline::Timeline::new(),
             wall: Instant::now(),
             status: String::new(),
@@ -198,6 +211,51 @@ impl Default for EvolutionView {
 impl Workspace {
     pub fn pause(&mut self) {
         self.evolution.clock.playing = false;
+    }
+
+    pub fn viewport(&mut self, ui: &mut egui::Ui, run: &Run, units: DisplayMode) {
+        if self.evolution.job.is_some()
+            || self
+                .evolution
+                .data
+                .as_ref()
+                .is_none_or(|(run, _)| run.result.frames.is_empty())
+        {
+            egui::ScrollArea::vertical().show(ui, |ui| self.show(ui, run, units));
+            return;
+        }
+        let evolution = &mut self.evolution;
+        let (compared, radius) = evolution.data.as_ref().unwrap();
+        let control = compared.control.as_ref().filter(|control| {
+            compared.assessment.paired && control.frames.len() >= compared.result.frames.len()
+        });
+        if control.is_some() {
+            ui.checkbox(
+                &mut evolution.viewport_control,
+                "Show matched no-pulse control",
+            );
+        }
+        let frames = if evolution.viewport_control {
+            control.map_or(&compared.result.frames, |control| &control.frames)
+        } else {
+            &compared.result.frames
+        };
+        let initial = &frames[0];
+        show_playback(
+            ui,
+            &mut evolution.clock,
+            &mut evolution.wall,
+            compared.result.frames.len() as u64,
+        );
+        let frame = &frames[evolution.clock.selected as usize];
+        evolution.canvas.show(
+            ui,
+            Scene::Collapse {
+                frame,
+                initial,
+                radius_m: *radius,
+            },
+        );
     }
 }
 
@@ -222,11 +280,25 @@ impl EvolutionView {
             "Add a positive-energy ordinary scalar pulse",
         );
         if self.use_pulse {
-            ui.label("Time-symmetric pulse: positive gradient energy, with inward and outward components. The initial metric is reconstructed with the pulse included.");
+            ui.horizontal(|ui| {
+                for mode in [PulseMode::Gradient, PulseMode::Kinetic] {
+                    ui.selectable_value(&mut self.pulse_mode, mode, mode.label());
+                }
+            });
+            ui.label(match self.pulse_mode {
+                PulseMode::Gradient => {
+                    "Compact field displacement with zero initial field velocity."
+                }
+                PulseMode::Kinetic => {
+                    "Compact field velocity with zero initial field displacement."
+                }
+            });
+            ui.label("The initial metric is reconstructed with the disturbance included.");
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.pulse.amplitude)
                         .speed(0.001)
+                        .max_decimals(10)
                         .prefix("Pulse amplitude "),
                 );
                 ui.add(
@@ -260,18 +332,40 @@ impl EvolutionView {
                 .clicked()
             {
                 let settings = self.settings;
-                let pulse = self.use_pulse.then_some(self.pulse);
+                let pulse = self.use_pulse.then_some((self.pulse, self.pulse_mode));
                 let (sender, receiver) = mpsc::channel();
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let count = Arc::new(AtomicUsize::new(0));
                 let (worker_cancel, worker_count) = (cancelled.clone(), count.clone());
                 let ctx = ui.ctx().clone();
                 thread::spawn(move || {
-                    let result =
-                        evolution::solve_with_pulse(data, settings, pulse, &worker_cancel, |n| {
+                    let result = evolution::solve_with_disturbance(
+                        data,
+                        settings,
+                        pulse,
+                        &worker_cancel,
+                        |n| {
                             worker_count.store(n, Ordering::Relaxed);
                             ctx.request_repaint();
-                        });
+                        },
+                    )
+                    .and_then(|result| {
+                        let control = (pulse.is_some()
+                            && result.stop != evolution::Stop::Cancelled)
+                            .then(|| {
+                                evolution::solve(data, settings, &worker_cancel, |n| {
+                                    worker_count.store(65 + n, Ordering::Relaxed);
+                                    ctx.request_repaint();
+                                })
+                            })
+                            .transpose()?;
+                        let assessment = result.assess(control.as_ref());
+                        Ok(ComparedRun {
+                            result,
+                            control,
+                            assessment,
+                        })
+                    });
                     let _ = sender.send(result);
                     ctx.request_repaint();
                 });
@@ -285,7 +379,7 @@ impl EvolutionView {
             }
             if let Some(job) = &self.job {
                 ui.label(format!(
-                    "{} / 65 output slices",
+                    "{} output slices including matched control",
                     job.count.load(Ordering::Relaxed)
                 ));
                 if ui.button("Cancel").clicked() {
@@ -296,52 +390,40 @@ impl EvolutionView {
         if !self.status.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, &self.status);
         }
-        let Some((result, radius_m)) = &self.data else {
+        let Some((compared, radius_m)) = &self.data else {
             return;
         };
         let radius_m = *radius_m;
+        let result = &compared.result;
+        let assessment = &compared.assessment;
+        ui.label(format!(
+            "Radius trend {:?} · reference {}",
+            assessment.radius_trend,
+            if assessment.paired {
+                "matched control"
+            } else {
+                "initial slice"
+            },
+        ));
+        if let Some(time) = assessment.first_trapped_candidate_time {
+            ui.label(format!(
+                "Future-trapped surface candidate at t = {time:.6e} r₀/c · check refinement"
+            ));
+        }
         ui.label(format!("Status {:?} at conformal t = {:.6e} r₀/c. Displayed region excludes the boundary's continuum causal influence.", result.stop, result.stop_time));
         if result.frames.is_empty() {
             ui.label("No frames passed the requested constraint limit.");
             return;
         }
-        let now = Instant::now();
-        let count = result.frames.len() as u64;
-        self.clock
-            .advance(now.duration_since(self.wall).as_secs_f64(), count);
-        self.wall = now;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    count > 1,
-                    egui::Button::new(if self.clock.playing { "Pause" } else { "Play" }),
-                )
-                .clicked()
-            {
-                self.clock.playing = !self.clock.playing;
-                if self.clock.playing && self.clock.selected == count - 1 {
-                    self.clock.seek(0, count);
-                }
-            }
-            let mut index = self.clock.selected;
-            if ui
-                .add(egui::Slider::new(&mut index, 0..=count - 1).text("Calculated slice"))
-                .changed()
-            {
-                self.clock.seek(index, count);
-                self.clock.playing = false;
-            }
-        });
-        if self.clock.playing {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
-        }
+        show_playback(
+            ui,
+            &mut self.clock,
+            &mut self.wall,
+            result.frames.len() as u64,
+        );
         let frame = &result.frames[self.clock.selected as usize];
         let center = frame.points[frame.points.len() / 2];
-        let minimum = frame
-            .points
-            .iter()
-            .min_by(|a, b| a.radius.total_cmp(&b.radius))
-            .unwrap();
+        let minimum = frame.minimum().unwrap();
         let trapped = frame
             .points
             .iter()
@@ -415,7 +497,14 @@ impl EvolutionView {
             )],
         );
         if let Some(pulse) = result.positive_pulse {
-            ui.label(format!("Ordinary pulse included · amplitude {:.4e} · center {:.3} r₀ · half-width {:.3} r₀", pulse.amplitude, pulse.center, pulse.width));
+            let mode = result.pulse_mode.unwrap_or_default();
+            ui.label(format!(
+                "{} scalar disturbance · amplitude {:.4e} · center {:.3} r₀ · half-width {:.3} r₀",
+                mode.label(),
+                pulse.amplitude,
+                pulse.center,
+                pulse.width
+            ));
             chart(
                 ui,
                 x,
@@ -457,31 +546,26 @@ impl EvolutionView {
             "Conformal time [s]",
             "Elapsed coordinate time of the conformal gauge, rescaled by r₀/c.",
         );
+        let mut radius_series = vec![(
+            "Minimum radius",
+            GREEN,
+            minimum_radius_series(result, radius_m),
+        )];
+        if let Some(control) = &compared.control {
+            radius_series.push((
+                "Matched control",
+                BLUE,
+                minimum_radius_series(control, radius_m),
+            ));
+        }
         super::chart_marked(
             ui,
             t,
             (
                 "Minimum areal radius [m]",
-                "Minimum over the causally buffered set of spatial grid points.",
+                "Minimum over the causally buffered spatial grid.",
             ),
-            &[(
-                "Minimum radius",
-                GREEN,
-                result
-                    .frames
-                    .iter()
-                    .map(|f| {
-                        (
-                            f.time * radius_m / C,
-                            f.points
-                                .iter()
-                                .map(|p| p.radius)
-                                .fold(f64::INFINITY, f64::min)
-                                * radius_m,
-                        )
-                    })
-                    .collect(),
-            )],
+            &radius_series,
             Some(frame.time * radius_m / C),
         );
         super::chart_marked(
@@ -518,4 +602,52 @@ impl EvolutionView {
         );
         ui.separator();
     }
+}
+
+fn show_playback(
+    ui: &mut egui::Ui,
+    clock: &mut thorne_lab::timeline::Timeline,
+    wall: &mut Instant,
+    count: u64,
+) {
+    let now = Instant::now();
+    clock.advance(now.duration_since(*wall).as_secs_f64(), count);
+    *wall = now;
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                count > 1,
+                egui::Button::new(if clock.playing { "Pause" } else { "Play" }),
+            )
+            .clicked()
+        {
+            clock.playing = !clock.playing;
+            if clock.playing && clock.selected == count - 1 {
+                clock.seek(0, count);
+            }
+        }
+        let mut index = clock.selected;
+        if ui
+            .add(egui::Slider::new(&mut index, 0..=count - 1).text("Calculated slice"))
+            .changed()
+        {
+            clock.seek(index, count);
+            clock.playing = false;
+        }
+    });
+    if clock.playing {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
+fn minimum_radius_series(result: &ResultSet, radius_m: f64) -> Vec<(f64, f64)> {
+    result
+        .frames
+        .iter()
+        .filter_map(|frame| {
+            frame
+                .minimum()
+                .map(|point| (frame.time * radius_m / C, point.radius * radius_m))
+        })
+        .collect()
 }

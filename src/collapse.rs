@@ -3,7 +3,7 @@
 
 pub mod evolution;
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InitialData {
     pub amplitude: f64,
     pub width: f64,

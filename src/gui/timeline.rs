@@ -299,18 +299,7 @@ impl Workspace {
         self.job = Some((secondary, receive));
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        run: &Run,
-        hubble: &str,
-        duration: &str,
-        units: DisplayMode,
-    ) {
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Simulation Timeline");
-            self.detach_toggle(ui);
-        });
+    pub fn source_controls(&mut self, ui: &mut egui::Ui, run: &Run, hubble: &str, duration: &str) {
         if let Some((secondary, job)) = &self.job
             && let Ok(result) = job.try_recv()
         {
@@ -398,6 +387,21 @@ impl Workspace {
         if !self.status.is_empty() {
             ui.label(&self.status);
         }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        run: &Run,
+        hubble: &str,
+        duration: &str,
+        units: DisplayMode,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Simulation Timeline");
+            self.detach_toggle(ui);
+        });
+        self.source_controls(ui, run, hubble, duration);
         let Some(primary) = &self.primary else {
             ui.label("Open a recording or generate the Ellis expansion using the Hubble rate and duration in Evolution. Static results are available in Geometry and Profile.");
             return;

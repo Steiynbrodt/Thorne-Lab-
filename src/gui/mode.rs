@@ -1,4 +1,7 @@
-use super::{BLUE, GREEN, chart, chart_marked};
+use super::{
+    BLUE, GREEN, chart, chart_marked,
+    viewport::{Canvas, Scene},
+};
 use eframe::egui;
 use std::time::{Duration, Instant};
 use thorne_lab::{Run, linear_mode::Mode, timeline::Timeline};
@@ -9,6 +12,7 @@ pub struct Workspace {
     cap: f64,
     clock: Timeline,
     wall: Instant,
+    canvas: Canvas,
 }
 
 impl Default for Workspace {
@@ -19,6 +23,7 @@ impl Default for Workspace {
             cap: 0.01,
             clock: Timeline::new(),
             wall: Instant::now(),
+            canvas: Canvas::default(),
         }
     }
 }
@@ -33,6 +38,14 @@ impl Workspace {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, run: &Run) {
+        self.show_mode(ui, run, false);
+    }
+
+    pub fn viewport(&mut self, ui: &mut egui::Ui, run: &Run) {
+        self.show_mode(ui, run, true);
+    }
+
+    fn show_mode(&mut self, ui: &mut egui::Ui, run: &Run, in_viewport: bool) {
         ui.separator();
         if ui.button("Compute regular radial mode").clicked() {
             self.result = Some(Mode::solve(run));
@@ -98,6 +111,19 @@ impl Workspace {
         }
         let time = duration * self.clock.selected as f64 / 256.0;
         let amplitude = mode.amplitude(self.initial, time);
+        if in_viewport {
+            self.canvas.show(
+                ui,
+                Scene::Linear {
+                    run,
+                    samples: &mode.points,
+                    amplitude,
+                    cap: self.cap,
+                    time_s: time,
+                },
+            );
+            return;
+        }
         ui.label(format!("Ultrastatic coordinate t = {time:.8e} s · throat mode amplitude {amplitude:.6e} · e-fold {:.6e} s", 1.0 / mode.growth_per_s));
         chart(
             ui,
